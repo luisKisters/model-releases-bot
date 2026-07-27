@@ -124,6 +124,39 @@ describe("fetchUrl", () => {
     const result = await fetchUrl("https://example.com/page", { fetchImpl: fetch, maxRetries: 1 });
     expect(result.body).toContain("retry ok");
   });
+
+  it("keeps the timeout active while reading the response body", async () => {
+    const fetch = vi.fn().mockImplementation(
+      (_url: string, init?: RequestInit) =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          url: "https://example.com/page",
+          redirected: false,
+          headers: {
+            get: (header: string) =>
+              header === "content-type" ? "text/html" : null,
+          },
+          text: () =>
+            new Promise<string>((_resolve, reject) => {
+              init?.signal?.addEventListener("abort", () => {
+                const error = new Error("The operation was aborted");
+                error.name = "AbortError";
+                reject(error);
+              });
+            }),
+        } as unknown as Response),
+    );
+
+    await expect(
+      fetchUrl("https://example.com/page", {
+        fetchImpl: fetch,
+        timeoutMs: 10,
+        maxRetries: 0,
+      }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+  });
 });
 
 // --- extractCanonicalUrl ---

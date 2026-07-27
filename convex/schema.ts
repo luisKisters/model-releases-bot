@@ -71,6 +71,7 @@ export default defineSchema({
     createdAt: v.number(),
     error: v.optional(v.string()),
     telegramMessageId: v.optional(v.number()),
+    telegramReplyMessageId: v.optional(v.number()),
   })
     .index("by_created", ["createdAt"])
     .index("by_release_key", ["releaseKey"]),
@@ -95,6 +96,7 @@ export default defineSchema({
     sourceId: v.string(),
     sourceUrl: v.string(),
     title: v.string(),
+    summary: v.optional(v.string()),
     discoveredAt: v.number(),
     // Release metadata extracted from the article
     modelNames: v.array(v.string()),
@@ -249,6 +251,7 @@ export default defineSchema({
     // Rendered outputs
     plainTextMessage: v.string(),
     telegramMessage: v.string(),
+    telegramReplyMessage: v.optional(v.string()),
     // Verification
     verifierStatus: v.union(
       v.literal("verified"),

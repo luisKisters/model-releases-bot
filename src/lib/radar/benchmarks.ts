@@ -354,8 +354,6 @@ export async function queryArtificialAnalysis(
           "User-Agent": "model-release-radar/0.1",
         },
       });
-      clearTimeout(timer);
-
       if (response.status === 429) {
         return {
           ok: false,
@@ -404,7 +402,6 @@ export async function queryArtificialAnalysis(
         }
       }
     } catch (err) {
-      clearTimeout(timer);
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.includes("abort") || msg.includes("timeout")) {
         return {
@@ -418,6 +415,10 @@ export async function queryArtificialAnalysis(
         status: "error",
         reason: `Artificial Analysis API fetch failed on ${ep.label} endpoint: ${msg}`,
       };
+    } finally {
+      // Keep the timeout active through response.json(), not just until the
+      // response headers arrive.
+      clearTimeout(timer);
     }
   }
 
@@ -559,8 +560,6 @@ export async function fetchAALeaderboard(options: BenchmarkOptions = {}): Promis
         "User-Agent": "model-release-radar/0.1",
       },
     });
-    clearTimeout(timer);
-
     if (response.status === 429) {
       return { ok: false, status: "rate_limited", reason: "Artificial Analysis leaderboard API rate limited" };
     }
@@ -587,12 +586,15 @@ export async function fetchAALeaderboard(options: BenchmarkOptions = {}): Promis
 
     return { ok: true, leaderboard: { entries } };
   } catch (err) {
-    clearTimeout(timer);
     const msg = err instanceof Error ? err.message : String(err);
     if (msg.includes("abort") || msg.includes("timeout")) {
       return { ok: false, status: "error", reason: "Artificial Analysis leaderboard API timed out" };
     }
     return { ok: false, status: "error", reason: `Artificial Analysis leaderboard API fetch failed: ${msg}` };
+  } finally {
+    // Keep the timeout active through response.json(), not just until the
+    // response headers arrive.
+    clearTimeout(timer);
   }
 }
 

@@ -41,8 +41,6 @@ export async function fetchUrl(
       redirect: "follow",
     });
 
-    clearTimeout(timer);
-
     const contentType = response.headers.get("content-type") ?? "";
 
     if (!response.ok) {
@@ -78,8 +76,6 @@ export async function fetchUrl(
       lastModified: response.headers.get("last-modified") ?? undefined,
     };
   } catch (error) {
-    clearTimeout(timer);
-
     if (error instanceof FetchError) {
       throw error;
     }
@@ -92,6 +88,10 @@ export async function fetchUrl(
     }
 
     throw error;
+  } finally {
+    // Keep the timeout active through response.text(); a server can return
+    // headers and then leave the body open indefinitely.
+    clearTimeout(timer);
   }
 }
 

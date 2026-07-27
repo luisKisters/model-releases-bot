@@ -1,5 +1,4 @@
 import { internalAction } from "./_generated/server";
-import type { ActionCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { pollSource } from "../src/lib/radar/poller";
 import { sourceRegistry } from "../src/lib/radar/sources";
@@ -11,8 +10,7 @@ import {
   type ReleaseClassifierOutput,
 } from "../src/lib/radar/classifier";
 import { CostTracker, createLlmRouter } from "../src/lib/radar/llm";
-import { detectEvidenceLinks } from "../src/lib/radar/systemCards";
-import { formatTelegramSignal, sendSourceFailureAlert, sendTelegramMarkdownMessage } from "../src/lib/radar/telegram";
+import { sendSourceFailureAlert } from "../src/lib/radar/telegram";
 import type { PollSourceInput, SignalConfidence, SignalType, SourceParser } from "../src/lib/radar/types";
 
 const TELEGRAM_SEND_SPACING_MS = 3200;
@@ -121,6 +119,7 @@ export const pollDueSources = internalAction({
             sourceId: source.sourceId,
             sourceUrl: source.url,
             title: signal.title,
+            summary: signal.summary,
             modelNames,
             releaseDate: undefined,
             gateResult: {
@@ -141,9 +140,11 @@ export const pollDueSources = internalAction({
     }
 
     if (telegramSendsEnabled) {
-      const delivery = await deliverApprovedCandidates(ctx, lastTelegramSendAt);
-      notificationAttempts += delivery.attempts;
-      lastTelegramSendAt = delivery.lastTelegramSendAt;
+      await ctx.scheduler.runAfter(
+        0,
+        internal.delivery.processApprovedReleaseDeliveries,
+        {},
+      );
     }
 
     await ctx.runMutation(internal.registry.finishPollRun, {
@@ -157,55 +158,6 @@ export const pollDueSources = internalAction({
     });
   },
 });
-
-async function deliverApprovedCandidates(
-  ctx: ActionCtx,
-  lastTelegramSendAt: number,
-) {
-  const candidates = await ctx.runQuery(internal.releases.getPendingApprovedDeliveries, {
-    now: Date.now(),
-    limit: 12,
-  });
-  let attempts = 0;
-
-  for (const candidate of candidates) {
-    const deliveryKey = candidate.deliveryKey ?? buildReleaseDeliveryKey(
-      candidate.provider,
-      candidate.modelNames,
-      candidate.title,
-    );
-    const claim = await ctx.runMutation(internal.releases.claimCandidateDelivery, {
-      id: candidate._id,
-      deliveryKey,
-      now: Date.now(),
-    });
-    if (!claim.claimed) continue;
-
-    attempts += 1;
-    lastTelegramSendAt = await waitForTelegramPace(lastTelegramSendAt);
-    const systemCard = await inspectSystemCard(candidate.canonicalArticleUrl);
-    const sent = await sendTelegramMarkdownMessage(formatTelegramSignal({
-      provider: candidate.provider,
-      title: candidate.title,
-      url: candidate.canonicalArticleUrl,
-      sourceLabel: candidate.sourceLabel,
-      confidence: "official_release",
-      modelNames: candidate.modelNames,
-      alertKind: "model_release",
-      systemCard,
-    }));
-    await ctx.runMutation(internal.releases.finishCandidateDelivery, {
-      id: candidate._id,
-      receiptId: claim.receiptId,
-      status: sent.ok ? "sent" : "failed",
-      error: sent.error,
-      telegramMessageId: sent.messageId,
-      now: Date.now(),
-    });
-  }
-
-  return { attempts, lastTelegramSendAt };
-}
 
 async function classifyReleaseCandidate(input: {
   title: string;
@@ -306,40 +258,6 @@ function toPollInput(source: {
     // existing notify behaviour. New syncs will always store the real role.
     sourceRole: normalizeSourceRole(source.sourceRole, source.notify),
   };
-}
-
-async function inspectSystemCard(url: string): Promise<{
-  status: "linked" | "not_linked" | "unavailable";
-  url?: string;
-  label?: string;
-}> {
-  try {
-    const response = await fetch(url, {
-      headers: {
-        accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
-        "user-agent": "model-release-radar/0.1 (+https://github.com)",
-      },
-    });
-    if (!response.ok) {
-      return { status: "unavailable" };
-    }
-
-    const html = await response.text();
-    const evidence = detectEvidenceLinks(html, url).find((link) =>
-      link.kind === "system_card" || link.kind === "safety_card" || link.kind === "technical_report",
-    );
-    if (!evidence) {
-      return { status: "not_linked" };
-    }
-
-    return {
-      status: "linked",
-      url: evidence.url,
-      label: evidence.anchorText ?? evidence.kind.replaceAll("_", " "),
-    };
-  } catch {
-    return { status: "unavailable" };
-  }
 }
 
 async function waitForTelegramPace(lastTelegramSendAt: number) {

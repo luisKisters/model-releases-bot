@@ -213,10 +213,20 @@ export async function callOpenAICompatible(
         "HTTP-Referer": "https://github.com/model-release-radar",
         "X-Title": "model-release-radar",
       },
-      body: JSON.stringify({ model, messages, max_tokens: role === "final_writer" ? 4096 : 2048, stream: false }),
+      body: JSON.stringify({
+        model,
+        messages,
+        max_tokens: role === "final_writer" ? 4096 : 2048,
+        stream: false,
+        // Kimi K2.6 enables reasoning by default, but this role is constrained
+        // formatting over an already-sealed evidence packet. Disabling hidden
+        // reasoning avoids minutes of needless latency and reasoning-token
+        // cost while keeping Kimi as the required final writer.
+        ...(role === "final_writer"
+          ? { reasoning: { effort: "none" } }
+          : {}),
+      }),
     });
-
-    clearTimeout(timer);
 
     if (!response.ok) {
       const rawBody = await response.text().catch(() => "");
@@ -247,7 +257,6 @@ export async function callOpenAICompatible(
       },
     };
   } catch (err) {
-    clearTimeout(timer);
     const msg = err instanceof Error ? err.message : String(err);
     const safeMsg = redactSecrets(msg, secrets);
     if (safeMsg !== msg) {
@@ -256,6 +265,11 @@ export async function callOpenAICompatible(
       throw safeError;
     }
     throw err;
+  } finally {
+    // Keep the abort timer active through response-body consumption. Some
+    // providers return headers promptly and then stall while producing JSON;
+    // clearing this immediately after fetch() left live delivery hung forever.
+    clearTimeout(timer);
   }
 }
 
@@ -331,6 +345,8 @@ export type LlmRouterOptions = {
   deepseekModel?: string;
   fetchImpl?: FetchImpl;
   timeoutMs?: number;
+  deepseekTimeoutMs?: number;
+  kimiTimeoutMs?: number;
   offline?: boolean;
 };
 
@@ -347,6 +363,8 @@ export function createLlmRouter(options: LlmRouterOptions = {}): LlmRouter {
     deepseekModel = DEFAULT_DEEPSEEK_MODEL,
     fetchImpl,
     timeoutMs,
+    deepseekTimeoutMs = timeoutMs,
+    kimiTimeoutMs = timeoutMs,
     offline = false,
   } = options;
 
@@ -378,7 +396,7 @@ export function createLlmRouter(options: LlmRouterOptions = {}): LlmRouter {
           model: deepseekModel,
           pricing: DEEPSEEK_PRICING,
           fetchImpl,
-          timeoutMs,
+          timeoutMs: deepseekTimeoutMs,
           allSecrets,
         });
       }
@@ -395,7 +413,7 @@ export function createLlmRouter(options: LlmRouterOptions = {}): LlmRouter {
           model: kimiModel,
           pricing: OPENROUTER_KIMI_PRICING,
           fetchImpl,
-          timeoutMs,
+          timeoutMs: kimiTimeoutMs,
           allSecrets,
         });
       }

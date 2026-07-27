@@ -1285,6 +1285,7 @@ export type OrchestratorOptions = {
   // the result here so Step 0 below doesn't redo the LLM call. When omitted,
   // Step 0 runs the classifier itself.
   classifierOutput?: ReleaseClassifierOutput;
+  onStage?: (stage: string) => void;
 };
 
 export type OrchestratorResult = {
@@ -1334,6 +1335,7 @@ export async function runAgentOrchestration(
   options: OrchestratorOptions,
 ): Promise<OrchestratorResult> {
   const { router, tracker } = options;
+  options.onStage?.("orchestration_started");
 
   // Step 0: AI release classifier — runs before any evidence gathering so
   // non-releases (feature launches, partnerships, pricing changes, research
@@ -1384,40 +1386,42 @@ export async function runAgentOrchestration(
     systemCardResult,
     benchmarkEvidence,
   });
+  options.onStage?.("research_complete");
 
-  // Step 2: Article summarizer (DeepSeek)
-  const articleSummary = await runArticleSummarizer(
-    {
-      lab: researcherOutput.lab,
-      modelNames: researcherOutput.modelNames,
-      articleText: article.body ?? "",
-      articleUrl,
-    },
-    router,
-    tracker,
-  );
-
-  // Step 3: System card summarizer (DeepSeek)
-  const systemCardSummary = await runSystemCardSummarizer(
-    {
-      lab: researcherOutput.lab,
-      modelNames: researcherOutput.modelNames,
-      systemCardResult,
-    },
-    router,
-    tracker,
-  );
-
-  // Step 4: Benchmark aggregator (DeepSeek)
-  const benchmarkSummary = await runBenchmarkAggregator(
-    {
-      lab: researcherOutput.lab,
-      modelNames: researcherOutput.modelNames,
-      benchmarkEvidence,
-    },
-    router,
-    tracker,
-  );
+  // Steps 2–4 are independent reads over the sealed evidence inputs. Running
+  // them concurrently keeps the rich live-delivery action well below the cron
+  // window without changing what any stage can see.
+  const [articleSummary, systemCardSummary, benchmarkSummary] = await Promise.all([
+    runArticleSummarizer(
+      {
+        lab: researcherOutput.lab,
+        modelNames: researcherOutput.modelNames,
+        articleText: article.body ?? "",
+        articleUrl,
+      },
+      router,
+      tracker,
+    ),
+    runSystemCardSummarizer(
+      {
+        lab: researcherOutput.lab,
+        modelNames: researcherOutput.modelNames,
+        systemCardResult,
+      },
+      router,
+      tracker,
+    ),
+    runBenchmarkAggregator(
+      {
+        lab: researcherOutput.lab,
+        modelNames: researcherOutput.modelNames,
+        benchmarkEvidence,
+      },
+      router,
+      tracker,
+    ),
+  ]);
+  options.onStage?.("summaries_complete");
 
   // Placements come from the pre-fetched AA leaderboard (Task 3), never
   // fabricated: no leaderboard / not ok / model absent -> null -> writer
@@ -1448,6 +1452,7 @@ export async function runAgentOrchestration(
 
   // Step 6: Evidence synthesizer (DeepSeek)
   const evidenceSynthesis = await runEvidenceSynthesizer(partialPacket, router, tracker);
+  options.onStage?.("synthesis_complete");
 
   const evidencePacket: EvidencePacket = {
     ...partialPacket,
@@ -1456,6 +1461,7 @@ export async function runAgentOrchestration(
 
   // Step 7: Final writer (OpenRouter Kimi) — receives sealed evidence packet only.
   let finalWriterOutput = await runFinalWriter({ evidencePacket }, router, tracker);
+  options.onStage?.("writer_complete");
 
   // Step 8: Verifier runs independently after final writing, before any send.
   // Message 2 carries the fuller system-card/safety deep dive (the content most
@@ -1470,6 +1476,7 @@ export async function runAgentOrchestration(
   });
 
   if (!verifierOutput.approved) {
+    options.onStage?.("writer_revision_started");
     finalWriterOutput = await runFinalWriter(
       { evidencePacket, verifierFeedback: verifierOutput.findings },
       router,
@@ -1479,6 +1486,7 @@ export async function runAgentOrchestration(
       message: verifierMessage(finalWriterOutput),
       evidencePacket,
     });
+    options.onStage?.("writer_revision_complete");
   }
 
   if (!verifierOutput.approved) {
@@ -1488,6 +1496,7 @@ export async function runAgentOrchestration(
       evidencePacket,
     });
   }
+  options.onStage?.("verification_complete");
 
   return {
     evidencePacket,

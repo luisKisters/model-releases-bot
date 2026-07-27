@@ -156,6 +156,18 @@ describe("createLlmRouter – OpenRouter Kimi routing", () => {
     expect(body.model).toBe(DEFAULT_KIMI_MODEL);
   });
 
+  it("disables reasoning for the constrained final formatting pass", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(makeOpenAIResponse("ok"));
+    const router = createLlmRouter({
+      openrouterApiKey: "or-key-longerthan8",
+      fetchImpl,
+    });
+    await router.complete("final_writer", SAMPLE_MESSAGES);
+    const [, init] = fetchImpl.mock.calls[0] as [string, RequestInit];
+    const body = JSON.parse(init.body as string);
+    expect(body.reasoning).toEqual({ effort: "none" });
+  });
+
   it("uses custom kimiModel override", async () => {
     const fetchImpl = vi.fn().mockResolvedValue(makeOpenAIResponse("ok"));
     const router = createLlmRouter({
@@ -593,6 +605,35 @@ describe("redactSecrets", () => {
 // ===================================================
 
 describe("callOpenAICompatible – API key redaction in errors", () => {
+  it("keeps the timeout active while reading the provider JSON body", async () => {
+    const fetchImpl = vi.fn().mockImplementation(
+      (_url: string, init?: RequestInit) =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () =>
+            new Promise((_resolve, reject) => {
+              init?.signal?.addEventListener("abort", () => {
+                const error = new Error("The operation was aborted");
+                error.name = "AbortError";
+                reject(error);
+              });
+            }),
+        } as unknown as Response),
+    );
+
+    await expect(
+      callOpenAICompatible("article_summarizer", SAMPLE_MESSAGES, {
+        apiKey: "timeout-test-api-key",
+        baseUrl: DEEPSEEK_BASE_URL,
+        model: DEFAULT_DEEPSEEK_MODEL,
+        pricing: DEEPSEEK_PRICING,
+        fetchImpl,
+        timeoutMs: 10,
+      }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+  });
+
   it("redacts API key when provider returns it in an error body", async () => {
     const apiKey = "ultra-secret-deepseek-key-foobar123";
     const fetchImpl = vi.fn().mockResolvedValue(

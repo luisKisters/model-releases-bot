@@ -1,0 +1,201 @@
+import { runAgentOrchestration, type OrchestratorResult } from "./agents";
+import {
+  aggregateBenchmarkEvidence,
+  fetchAALeaderboard,
+  type AALeaderboardResult,
+  type BenchmarkEvidence,
+} from "./benchmarks";
+import { extractArticleFromHtml } from "./browserTools";
+import { evaluateArticleGate } from "./articleGate";
+import { fetchUrl } from "./fetching";
+import { CostTracker, createLlmRouter } from "./llm";
+import { extractSystemCards, type SystemCardResult } from "./systemCards";
+import { extractModelNames } from "./text";
+import type { ExtractedArticle } from "./types";
+
+export type LiveReleasePipelineInput = {
+  articleUrl: string;
+  provider: string;
+  fallbackTitle: string;
+  fallbackSummary?: string;
+  approvedModelNames: string[];
+  deepseekApiKey?: string;
+  openrouterApiKey?: string;
+  kimiModel?: string;
+  artificialAnalysisApiKey?: string;
+  maxCostUsd: number;
+  onStage?: (stage: string) => void;
+};
+
+export type LiveReleasePipelineResult = {
+  article: ExtractedArticle;
+  systemCardResult: SystemCardResult;
+  benchmarkEvidence: BenchmarkEvidence;
+  leaderboard: AALeaderboardResult;
+  orchestration: OrchestratorResult;
+  tracker: CostTracker;
+};
+
+export type VerifiedV22Pair = {
+  message1: string;
+  message2: string;
+};
+
+export class LiveReleaseRejectedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "LiveReleaseRejectedError";
+  }
+}
+
+export function requireVerifiedV22Pair(
+  orchestration: Pick<
+    OrchestratorResult,
+    "approved" | "rejected" | "message1" | "message2" | "verifierOutput"
+  >,
+): VerifiedV22Pair {
+  if (
+    orchestration.rejected ||
+    !orchestration.approved ||
+    !orchestration.verifierOutput.approved
+  ) {
+    throw new LiveReleaseRejectedError(
+      `Verified release writer rejected the candidate with ${orchestration.verifierOutput.unsupportedCount} unsupported claim(s).`,
+    );
+  }
+
+  const message1 = orchestration.message1.trim();
+  const message2 = orchestration.message2.trim();
+  const message1Sections = [
+    "<b>Verdict.</b>",
+    "<b>Facts.</b>",
+    "📊 <b>Benchmarks</b>",
+    "🔗 <i>Sources:",
+  ];
+  const message2Sections = [
+    "📝 <b>In-depth summary</b>",
+    "🛡 <b>System card",
+    "<blockquote expandable>",
+  ];
+
+  if (
+    !message1 ||
+    !message2 ||
+    message1.length > 4096 ||
+    message2.length > 4096 ||
+    message1Sections.some((section) => !message1.includes(section)) ||
+    message2Sections.some((section) => !message2.includes(section))
+  ) {
+    throw new Error(
+      "Verified writer did not produce the required v2.2 AI-summary/Artificial-Analysis two-message format; refusing the legacy one-card fallback.",
+    );
+  }
+
+  return { message1, message2 };
+}
+
+export async function runLiveReleasePipeline(
+  input: LiveReleasePipelineInput,
+): Promise<LiveReleasePipelineResult> {
+  input.onStage?.("article_fetch_started");
+  const fetched = await fetchUrl(input.articleUrl, {
+    timeoutMs: 20_000,
+    maxRetries: 1,
+  });
+  const article = extractArticleFromHtml(fetched.body, fetched.finalUrl);
+  article.finalUrl = fetched.finalUrl;
+  article.title = article.title ?? input.fallbackTitle;
+  article.body = article.body ?? input.fallbackSummary ?? input.fallbackTitle;
+  input.onStage?.("article_fetch_complete");
+
+  const gate = evaluateArticleGate({
+    provider: input.provider,
+    title: article.title,
+    url: article.canonicalUrl ?? article.finalUrl,
+    summary: article.body.slice(0, 2_000),
+  });
+  if (!gate.shouldSend || gate.alertKind !== "model_release") {
+    throw new LiveReleaseRejectedError(
+      `Full-article release gate rejected this candidate: ${gate.reason}.`,
+    );
+  }
+
+  const systemCardResult = await extractSystemCards(
+    fetched.body,
+    article.canonicalUrl ?? article.finalUrl,
+    {
+      timeoutMs: 15_000,
+      maxRetries: 1,
+      maxDocuments: 3,
+    },
+  );
+  input.onStage?.("evidence_fetch_complete");
+  const modelNames = uniqueStrings([
+    ...input.approvedModelNames,
+    ...extractModelNames(`${article.title} ${article.body}`),
+  ]);
+  const evidenceChunks = systemCardResult.documents.flatMap((document) => document.chunks);
+  const [benchmarkEvidence, leaderboard] = await Promise.all([
+    aggregateBenchmarkEvidence(
+      gate.lab ?? input.provider,
+      modelNames,
+      article.body,
+      article.canonicalUrl ?? article.finalUrl,
+      evidenceChunks,
+      {
+        apiKey: input.artificialAnalysisApiKey,
+        timeoutMs: 15_000,
+      },
+    ),
+    fetchAALeaderboard({
+      apiKey: input.artificialAnalysisApiKey,
+      timeoutMs: 15_000,
+    }),
+  ]);
+  input.onStage?.("artificial_analysis_complete");
+  const tracker = new CostTracker(input.maxCostUsd);
+  const router = createLlmRouter({
+    deepseekApiKey: input.deepseekApiKey,
+    openrouterApiKey: input.openrouterApiKey,
+    kimiModel: input.kimiModel,
+    deepseekTimeoutMs: 30_000,
+    kimiTimeoutMs: 60_000,
+  });
+  const orchestration = await runAgentOrchestration(
+    article.canonicalUrl ?? input.articleUrl,
+    article,
+    systemCardResult,
+    benchmarkEvidence,
+    {
+      router,
+      tracker,
+      leaderboard,
+      classifierOutput: {
+        is_new_model_release: true,
+        model_names: modelNames,
+        reason: "Candidate was already approved by the live release classifier.",
+      },
+      onStage: input.onStage,
+    },
+  );
+
+  requireVerifiedV22Pair(orchestration);
+  return {
+    article,
+    systemCardResult,
+    benchmarkEvidence,
+    leaderboard,
+    orchestration,
+    tracker,
+  };
+}
+
+function uniqueStrings(values: string[]): string[] {
+  const seen = new Set<string>();
+  return values.filter((value) => {
+    const key = value.trim().toLowerCase();
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}

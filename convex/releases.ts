@@ -128,11 +128,21 @@ export const getPendingCandidates = internalQuery({
 export const getPendingApprovedDeliveries = internalQuery({
   args: { now: v.number(), limit: v.number() },
   handler: async (ctx, args) => {
-    const candidates = await ctx.db
-      .query("releaseCandidates")
-      .withIndex("by_status", (q) => q.eq("status", "pending"))
-      .order("desc")
-      .take(200);
+    const [pending, verified] = await Promise.all([
+      ctx.db
+        .query("releaseCandidates")
+        .withIndex("by_status", (q) => q.eq("status", "pending"))
+        .order("desc")
+        .take(100),
+      ctx.db
+        .query("releaseCandidates")
+        .withIndex("by_status", (q) => q.eq("status", "verified"))
+        .order("desc")
+        .take(100),
+    ]);
+    const candidates = [...pending, ...verified].sort(
+      (left, right) => right._creationTime - left._creationTime,
+    );
 
     const due = candidates
       .filter((candidate) =>
@@ -175,6 +185,18 @@ export const getReleaseNoteByCanonicalUrl = internalQuery({
   },
 });
 
+export const getReleaseNoteByCandidate = internalQuery({
+  args: { releaseCandidateId: v.id("releaseCandidates") },
+  handler: async (ctx, args) => {
+    return await ctx.db
+      .query("verifiedReleaseNotes")
+      .withIndex("by_candidate", (q) =>
+        q.eq("releaseCandidateId", args.releaseCandidateId),
+      )
+      .unique();
+  },
+});
+
 // ─── Candidate mutations ──────────────────────────────────────────────────────
 
 export const createOrSkipCandidate = internalMutation({
@@ -185,6 +207,7 @@ export const createOrSkipCandidate = internalMutation({
     sourceId: v.string(),
     sourceUrl: v.string(),
     title: v.string(),
+    summary: v.optional(v.string()),
     modelNames: v.array(v.string()),
     releaseDate: v.optional(v.string()),
     gateResult: gateResultValidator,
@@ -211,6 +234,7 @@ export const createOrSkipCandidate = internalMutation({
       sourceId: args.sourceId,
       sourceUrl: args.sourceUrl,
       title: args.title,
+      summary: args.summary,
       discoveredAt: args.now,
       modelNames: args.modelNames,
       releaseDate: args.releaseDate,
@@ -310,6 +334,8 @@ export const finishCandidateDelivery = internalMutation({
     status: deliveryStatusValidator,
     error: v.optional(v.string()),
     telegramMessageId: v.optional(v.number()),
+    telegramReplyMessageId: v.optional(v.number()),
+    releaseNoteId: v.optional(v.id("verifiedReleaseNotes")),
     now: v.number(),
   },
   handler: async (ctx, args) => {
@@ -323,6 +349,7 @@ export const finishCandidateDelivery = internalMutation({
       status: args.status,
       error: args.error,
       telegramMessageId: args.telegramMessageId,
+      telegramReplyMessageId: args.telegramReplyMessageId,
       createdAt: args.now,
     });
     await ctx.db.patch(args.id, {
@@ -331,6 +358,12 @@ export const finishCandidateDelivery = internalMutation({
       deliveryNextAttemptAt: args.status === "failed" ? args.now + retryDelayMs : undefined,
       deliveryError: args.error ?? "",
     });
+    if (args.releaseNoteId && args.status === "sent") {
+      await ctx.db.patch(args.releaseNoteId, {
+        notified: true,
+        sentAt: args.now,
+      });
+    }
   },
 });
 
@@ -523,6 +556,7 @@ export const persistVerifiedReleaseNote = internalMutation({
     releaseDate: v.optional(v.string()),
     plainTextMessage: v.string(),
     telegramMessage: v.string(),
+    telegramReplyMessage: v.optional(v.string()),
     verifierStatus: v.union(
       v.literal("verified"),
       v.literal("rejected"),
@@ -549,6 +583,7 @@ export const persistVerifiedReleaseNote = internalMutation({
       releaseDate: args.releaseDate,
       plainTextMessage: args.plainTextMessage,
       telegramMessage: args.telegramMessage,
+      telegramReplyMessage: args.telegramReplyMessage,
       verifierStatus: args.verifierStatus,
       checkedClaims: args.checkedClaims,
       unsupportedCount: args.unsupportedCount,
