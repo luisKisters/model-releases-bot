@@ -199,6 +199,7 @@ async function deliverApprovedCandidates(
       receiptId: claim.receiptId,
       status: sent.ok ? "sent" : "failed",
       error: sent.error,
+      telegramMessageId: sent.messageId,
       now: Date.now(),
     });
   }

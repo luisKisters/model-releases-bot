@@ -354,6 +354,34 @@ describe("release candidate persistence", () => {
     })).toHaveLength(1);
   });
 
+  test("marks a retrospectively identified false positive as rejected", async () => {
+    const t = convexTest(schema, modules);
+    const candidate = await t.mutation(internal.releases.createOrSkipCandidate, {
+      canonicalArticleUrl: "https://developer.nvidia.com/blog/nemotron-benchmark",
+      lab: "NVIDIA Nemotron",
+      provider: "NVIDIA Nemotron",
+      sourceId: "nvidia-nemotron-developer-blog",
+      sourceUrl: "https://developer.nvidia.com/blog/tag/nemotron/",
+      title: "Nemotron 3 Ultra leads an RTL benchmark",
+      modelNames: ["NVIDIA Nemotron 3 Ultra"],
+      gateResult: { shouldSend: true, reasons: ["classifier false positive"] },
+      baseline: false,
+      deliveryKey: "nvidia-nemotron:nvidia-nemotron-3-ultra",
+      now: 1000,
+    });
+
+    await t.mutation(internal.releases.markCandidateRejected, {
+      id: candidate.id,
+      reason: "Existing-model benchmark article, not a new model release.",
+      now: 2000,
+    });
+
+    const rejected = await t.query(internal.releases.getCandidateById, { id: candidate.id });
+    expect(rejected!.status).toBe("rejected");
+    expect(rejected!.error).toMatch(/benchmark article/);
+    expect(rejected!.processedAt).toBe(2000);
+  });
+
   test("duplicate candidate creation is skipped", async () => {
     const t = convexTest(schema, modules);
     const now = 2000;

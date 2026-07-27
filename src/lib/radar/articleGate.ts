@@ -139,7 +139,7 @@ const LAB_RULES: LabRule[] = [
 ];
 
 const RELEASE_ACTION_TEXT =
-  /\b(announc(?:e|ed|ing|es)|introduc(?:e|ed|ing|es)|launch(?:ed|ing|es)?|release(?:d|s| notes?)?|ship(?:ped|s|ping)?|unveil(?:ed|s|ing)?|now available|generally available)\b/i;
+  /\b(announc(?:e|ed|ing|es)|introduc(?:e|ed|ing|es)|launch(?:ed|ing|es)?|release(?:d|s|ing| notes?)?|ship(?:ped|s|ping)?|unveil(?:ed|s|ing)?|now available|generally available)\b/i;
 
 const MODEL_SUBJECT_TEXT =
   /\b(model|models|llm|large language model|foundation model|reasoning model|coding model|multimodal model|language model|vision model|speech model|audio model|image model|video model|open[-\s]?weight|open[-\s]?source|inference model)\b|gpt[-\s]?\d|o\d|claude|gemini|llama|mistral|mixtral|deepseek|grok|qwen|kimi|moonshot|glm|z\.?ai|minimax|mimo|nemotron|nova|aura|scribe|universal|conformer|eleven\s*v/i;
@@ -167,6 +167,9 @@ const INTEGRATION_OR_CUSTOMER_STORY_TEXT =
 
 const NON_MODEL_FEATURE_TEXT =
   /\b(batch diarization|diarization v\d|document generation|spreadsheet generation|presentation generation|skills in web|persistent expertise)\b/i;
+
+const EXISTING_MODEL_BENCHMARK_TEXT =
+  /\b(benchmark|evaluation|pass rate|outperform(?:s|ed|ing)?|leads? open models?|tokens? per iteration|case study|tutorial)\b/i;
 
 // Reject root indexes, feed URLs, model catalogs, changelogs, docs roots, and
 // release-notes pages that are never dedicated release articles.
@@ -261,6 +264,16 @@ export function evaluateArticleGate(candidate: ArticleGateCandidate): ArticleGat
   }
 
   checks.lab_specific_constraint = true;
+
+  // A versioned model name used to be enough to reach the LLM classifier.
+  // That let benchmark/application posts about existing models through when
+  // the classifier inferred a launch that the article never stated.
+  if (
+    EXISTING_MODEL_BENCHMARK_TEXT.test(searchable) &&
+    !RELEASE_ACTION_TEXT.test(searchable)
+  ) {
+    return { shouldSend: false, reason: "not_model_release", lab: rule.lab, checks };
+  }
 
   const isModelRelease = hasModelReleaseLanguage(searchable) ||
     OFFICIAL_MODEL_NEWS_PATH.test(parsedUrl.href) ||

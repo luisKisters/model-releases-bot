@@ -44,6 +44,8 @@ NOT a release: feature launches, product integrations, partnerships, pricing cha
 
 The article must name the specific new model or model version and explicitly say that model is newly launched, released, or becoming available. A generic family name such as "Gemini", "Claude", or "GPT" is not enough. Articles about ways to use an existing model, apps powered by a model, tutorials, product features, monthly roundups, and business/customer stories are NOT model releases. Mentions in a URL, navigation, comparison, or related-article list are not release evidence. If the evidence is missing or ambiguous, classify it as false.
 
+Benchmark/application articles about an existing model are NOT releases. A title saying a model "leads", "achieves", "outperforms", or improves accuracy/efficiency does not announce a release. Phrases such as "can be used today" or "start building" also do not prove the model became newly available in this article. Require an explicit statement that this article launches, releases, introduces, or makes a new model/version available.
+
 Respond with STRICT JSON only, no prose, no markdown fences, matching exactly this shape:
 {"is_new_model_release": boolean, "model_names": string[], "reason": string}
 
@@ -53,6 +55,26 @@ function buildUserPrompt(input: ReleaseClassifierInput): string {
   const title = input.title ?? "Unknown";
   const text = input.articleText.slice(0, ARTICLE_TEXT_CHAR_LIMIT);
   return `Title: ${title}\n\nArticle text:\n${text}`;
+}
+
+const EXPLICIT_RELEASE_EVIDENCE =
+  /\b(announc(?:e|ed|ing|es)|introduc(?:e|ed|ing|es)|launch(?:ed|ing|es)?|release(?:d|s|ing)?|unveil(?:ed|s|ing)?|now available|generally available)\b/i;
+
+function enforceExplicitReleaseEvidence(
+  output: ReleaseClassifierOutput,
+  input: ReleaseClassifierInput,
+): ReleaseClassifierOutput {
+  if (!output.is_new_model_release) return output;
+
+  const evidence = `${input.title ?? ""}\n${input.articleText}`;
+  if (EXPLICIT_RELEASE_EVIDENCE.test(evidence)) return output;
+
+  return {
+    is_new_model_release: false,
+    model_names: output.model_names,
+    reason:
+      "Classifier approval lacked explicit evidence that this article launches, releases, introduces, or makes a new model/version available.",
+  };
 }
 
 function parseClassifierOutput(text: string): ReleaseClassifierOutput | null {
@@ -105,7 +127,7 @@ export async function runReleaseClassifier(
 
   const firstAttempt = await completeWithBudget(router, tracker, "release_classifier", messages);
   const parsed = parseClassifierOutput(firstAttempt.text);
-  if (parsed) return parsed;
+  if (parsed) return enforceExplicitReleaseEvidence(parsed, input);
 
   const retry = await completeWithBudget(router, tracker, "release_classifier", [
     ...messages,
@@ -116,7 +138,7 @@ export async function runReleaseClassifier(
     },
   ]);
   const retryParsed = parseClassifierOutput(retry.text);
-  if (retryParsed) return retryParsed;
+  if (retryParsed) return enforceExplicitReleaseEvidence(retryParsed, input);
 
   return {
     is_new_model_release: false,

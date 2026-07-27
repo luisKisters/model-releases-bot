@@ -70,6 +70,7 @@ export default defineSchema({
     status: v.string(),
     createdAt: v.number(),
     error: v.optional(v.string()),
+    telegramMessageId: v.optional(v.number()),
   })
     .index("by_created", ["createdAt"])
     .index("by_release_key", ["releaseKey"]),

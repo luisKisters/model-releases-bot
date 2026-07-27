@@ -80,6 +80,17 @@ const RED_TEAM_CASES: Array<{
     expectedLab: "NVIDIA Nemotron",
   },
   {
+    id: "nvidia-existing-model-benchmark",
+    description: "NVIDIA benchmark article about an existing Nemotron model",
+    candidate: {
+      provider: "NVIDIA Nemotron",
+      title: "NVIDIA Nemotron 3 Ultra Leads Open Models on Accuracy and Efficiency in Agentic RTL Coding",
+      url: "https://developer.nvidia.com/blog/nvidia-nemotron-3-ultra-leads-open-models-on-accuracy-and-efficiency-in-agentic-rtl-coding/",
+    },
+    expectedReason: "not_model_release",
+    expectedLab: "NVIDIA Nemotron",
+  },
+  {
     id: "deepseek-generic-models-index",
     description: "Generic docs/models index page",
     candidate: {

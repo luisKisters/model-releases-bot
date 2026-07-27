@@ -309,6 +309,7 @@ export const finishCandidateDelivery = internalMutation({
     receiptId: v.id("notifications"),
     status: deliveryStatusValidator,
     error: v.optional(v.string()),
+    telegramMessageId: v.optional(v.number()),
     now: v.number(),
   },
   handler: async (ctx, args) => {
@@ -321,6 +322,7 @@ export const finishCandidateDelivery = internalMutation({
     await ctx.db.patch(args.receiptId, {
       status: args.status,
       error: args.error,
+      telegramMessageId: args.telegramMessageId,
       createdAt: args.now,
     });
     await ctx.db.patch(args.id, {
@@ -349,6 +351,22 @@ export const markCandidateFailed = internalMutation({
     await ctx.db.patch(args.id, {
       status: "failed",
       error: args.error,
+      processedAt: args.now,
+    });
+  },
+});
+
+export const markCandidateRejected = internalMutation({
+  args: {
+    id: v.id("releaseCandidates"),
+    reason: v.string(),
+    now: v.number(),
+  },
+  handler: async (ctx, args) => {
+    await ctx.db.patch(args.id, {
+      status: "rejected",
+      error: args.reason,
+      deliveryError: args.reason,
       processedAt: args.now,
     });
   },

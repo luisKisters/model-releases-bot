@@ -67,6 +67,29 @@ describe("runReleaseClassifier", () => {
     expect(output.reason).toContain("pricing");
   });
 
+  it("overrides a false-positive approval when the article contains no explicit release evidence", async () => {
+    const { router } = makeRouter([
+      JSON.stringify({
+        is_new_model_release: true,
+        model_names: ["NVIDIA Nemotron 3 Ultra"],
+        reason: "The article launches NVIDIA Nemotron 3 Ultra.",
+      }),
+    ]);
+    const output = await runReleaseClassifier(
+      {
+        title: "NVIDIA Nemotron 3 Ultra Leads Open Models on Accuracy and Efficiency in Agentic RTL Coding",
+        articleText:
+          "The ACE-RTL agent, in combination with NVIDIA Nemotron 3 Ultra, achieves a 97.1% pass rate. In this post, we discuss how the agent and existing model work together.",
+      },
+      router,
+      new CostTracker(10),
+    );
+
+    expect(output.is_new_model_release).toBe(false);
+    expect(output.model_names).toEqual(["NVIDIA Nemotron 3 Ultra"]);
+    expect(output.reason).toMatch(/lacked explicit evidence/i);
+  });
+
   it("retries once on malformed output, then treats as not-a-release if still unparseable", async () => {
     const { router, calls } = makeRouter(["not json at all", "still not json"]);
     const output = await runReleaseClassifier(
