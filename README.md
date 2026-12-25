@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/icon.svg" width="96" height="96" alt="Model Release Radar icon"></p>
+
 # Model Release Radar
 
 A Next.js + Convex app that watches selected AI labs and sends Telegram alerts for verified model releases.
