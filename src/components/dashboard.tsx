@@ -1,6 +1,6 @@
 "use client";
 
-import { useQuery } from "convex/react";
+import { useConvexConnectionState, useQuery } from "convex/react";
 import { api } from "../../convex/_generated/api";
 
 type DashboardProps = {
@@ -28,12 +28,17 @@ export function Dashboard({ convexConfigured }: DashboardProps) {
 
 function DashboardData() {
   const overview = useQuery(api.dashboard.overview);
+  const sources = useQuery(api.dashboard.sources);
+  const { isWebSocketConnected, connectionRetries } = useConvexConnectionState();
+  const offline = !isWebSocketConnected && connectionRetries > 0;
 
-  if (!overview) {
+  if (!overview || !sources) {
     return (
       <main className="page">
         <div className="shell">
-          <div className="empty">Loading release radar...</div>
+          <div className="empty">
+            {offline ? "The server cannot be reached. Trying again..." : "Loading release radar..."}
+          </div>
         </div>
       </main>
     );
@@ -51,69 +56,41 @@ function DashboardData() {
               only for verified release notes.
             </p>
           </div>
-          <div className={overview.telegramConfigured ? "pill ok" : "pill warn"}>
-            Telegram {overview.telegramConfigured ? "configured" : "missing"}
-          </div>
+          {offline ? (
+            <div className="pill danger">No connection, data may be old</div>
+          ) : (
+            <TelegramPill configured={overview.telegramConfigured} enabled={overview.telegramSendsEnabled} />
+          )}
         </header>
 
-        {/* Secrets / config status */}
-        <SecretsPanel secrets={overview.secrets} missingSecrets={overview.missingSecrets} />
-
         <section className="status-strip" aria-label="Radar status">
-          <Stat label="Active sources" value={overview.activeSourceCount} />
-          <Stat label="Sendable" value={overview.sendableSourceCount} />
-          <Stat label="Discovery-only" value={overview.discoverySourceCount} />
+          <Stat label="Active sources" value={sources.activeSourceCount} />
           <Stat
-            label="Disabled/stale"
-            value={overview.disabledSourceCount}
-            tone={overview.disabledSourceCount > 0 ? "warn" : "ok"}
-          />
-          <Stat
-            label="Failed sources"
-            value={overview.failedSources.length}
-            tone={overview.failedSources.length ? "danger" : "ok"}
+            label="Failing sources"
+            value={sources.failedSourceCount}
+            tone={sources.failedSourceCount ? "danger" : "ok"}
           />
           <Stat label="Verified releases" value={overview.evalScoreSummary.verifiedNoteCount} tone="ok" />
+          <Stat
+            label="Last alert"
+            value={overview.lastSentNotification ? formatTime(overview.lastSentNotification.createdAt) : "none yet"}
+          />
         </section>
 
-        {/* Last successful send */}
-        {overview.lastSentNotification ? (
-          <div className="alert ok">
-            Last Telegram send:{" "}
-            <strong>{overview.lastSentNotification.channel}</strong>{" "}
-            at {formatTime(overview.lastSentNotification.createdAt)}
-          </div>
-        ) : (
-          <div className="alert warn">No successful Telegram sends recorded yet.</div>
-        )}
-
         <div className="grid">
-          {/* Sources panel — all sources including disabled */}
-          <section className="panel wide">
-            <h2>Sources</h2>
-            <SourcesTable sources={overview.sources} />
-          </section>
-        </div>
-
-        <div className="grid">
-          <section className="panel">
-            <h2>Latest Release Candidates</h2>
-            <ReleaseCandidateList candidates={overview.releaseCandidates} />
-          </section>
-
-          <aside className="stack">
+          <div className="stack">
             <section className="panel">
-              <h2>Verified Release Notes</h2>
-              <VerifiedNoteList notes={overview.verifiedNotes} />
+              <h2>Checked Articles</h2>
+              <ReleaseCandidateList candidates={overview.releaseCandidates} />
             </section>
 
             <section className="panel">
-              <h2>Latest Signals</h2>
+              <h2>Latest Articles Found</h2>
               <div className="signal-list">
                 {overview.signals.length === 0 ? (
-                  <div className="empty">No signals yet. The first cron run will seed baselines.</div>
+                  <div className="empty">No articles yet. The first poll runs within 5 minutes.</div>
                 ) : (
-                  overview.signals.map((signal) => (
+                  overview.signals.slice(0, 15).map((signal) => (
                     <article className="signal" key={signal._id}>
                       <div className="signal-head">
                         <div>
@@ -147,6 +124,13 @@ function DashboardData() {
                   ))
                 )}
               </div>
+            </section>
+          </div>
+
+          <aside className="stack">
+            <section className="panel">
+              <h2>Verified Release Notes</h2>
+              <VerifiedNoteList notes={overview.verifiedNotes} />
             </section>
 
             <section className="panel">
@@ -191,32 +175,24 @@ function DashboardData() {
                 )}
               </div>
             </section>
-
-            <section className="panel">
-              <h2>Failed Sources</h2>
-              <div className="source-list">
-                {overview.failedSources.length === 0 ? (
-                  <div className="empty">All active sources are healthy.</div>
-                ) : (
-                  overview.failedSources.slice(0, 12).map((source) => (
-                    <div className="row" key={source._id}>
-                      <div className="row-head">
-                        <strong>{source.label}</strong>
-                        <span className="pill danger">{source.failureCount}</span>
-                      </div>
-                      <div className="meta">
-                        <span>{source.provider}</span>
-                        <span>{source.lastError || "unknown error"}</span>
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
-            </section>
           </aside>
         </div>
+
+        <section className="panel section">
+          <h2>Sources</h2>
+          <SourcesTable sources={sources.sources} />
+        </section>
+
+        <SecretsPanel secrets={overview.secrets} missingSecrets={overview.missingSecrets} />
       </div>
     </main>
+  );
+}
+
+function TelegramPill({ configured, enabled }: { configured: boolean; enabled: boolean }) {
+  if (!configured) return <div className="pill warn">Telegram missing</div>;
+  return (
+    <div className={enabled ? "pill ok" : "pill warn"}>Telegram alerts {enabled ? "on" : "off"}</div>
   );
 }
 
@@ -236,7 +212,7 @@ function SecretsPanel({ secrets, missingSecrets }: { secrets: SecretsShape; miss
   };
 
   return (
-    <section className="panel secrets-panel" aria-label="Secrets configuration">
+    <section className="panel section" aria-label="Secrets configuration">
       <h2>Secrets / Config</h2>
       <div className="secrets-grid">
         {(Object.keys(labels) as Array<keyof SecretsShape>).map((key) => (
@@ -250,7 +226,8 @@ function SecretsPanel({ secrets, missingSecrets }: { secrets: SecretsShape; miss
       </div>
       {missingSecrets.length > 0 ? (
         <div className="meta warn">
-          Missing: {missingSecrets.join(", ")} — add to .env.local to enable live runs.
+          Missing: {missingSecrets.map((key) => labels[key as keyof SecretsShape]).join(", ")}. Add with{" "}
+          <code>npx convex env set</code>.
         </div>
       ) : (
         <div className="meta ok">All secrets configured.</div>
@@ -261,12 +238,10 @@ function SecretsPanel({ secrets, missingSecrets }: { secrets: SecretsShape; miss
 
 type SourceRow = {
   _id: string;
-  sourceId: string;
   provider: string;
   label: string;
   url: string;
   enabled: boolean;
-  notify: boolean;
   failureCount: number;
   lastError?: string;
   lastPolledAt?: number;
@@ -284,13 +259,7 @@ function SourcesTable({ sources }: { sources: SourceRow[] }) {
           <div className="row-head">
             <strong>{source.label}</strong>
             <span className="pill">{source.provider}</span>
-            {source.enabled ? (
-              <span className={source.notify ? "pill ok" : "pill accent"}>
-                {source.notify ? "sendable" : "discovery"}
-              </span>
-            ) : (
-              <span className="pill warn">disabled</span>
-            )}
+            {source.enabled ? null : <span className="pill warn">disabled</span>}
             {source.failureCount > 0 ? (
               <span className="pill danger">failures: {source.failureCount}</span>
             ) : null}
@@ -300,8 +269,8 @@ function SourcesTable({ sources }: { sources: SourceRow[] }) {
               {source.url}
             </a>
             {source.lastPolledAt ? <span>Polled {formatTime(source.lastPolledAt)}</span> : null}
-            {!source.enabled && source.lastError ? (
-              <span className="warn">{source.lastError}</span>
+            {source.lastError ? (
+              <span className={source.enabled ? "danger" : "warn"}>{source.lastError}</span>
             ) : null}
           </div>
         </div>
@@ -320,18 +289,20 @@ type ReleaseCandidateRow = {
   releaseDate?: string;
   discoveredAt: number;
   gateResult: { shouldSend: boolean; reasons: string[] };
+  deliveryStatus?: string;
+  deliveryError?: string;
   totalCostUsd: number;
   evidenceDocUrls: string[];
 };
 
 function ReleaseCandidateList({ candidates }: { candidates: ReleaseCandidateRow[] }) {
   if (candidates.length === 0) {
-    return <div className="empty">No release candidates yet.</div>;
+    return <div className="empty">No article has been checked yet. Posts from the first poll are only remembered, so old releases are not sent.</div>;
   }
 
   return (
     <div className="signal-list">
-      {candidates.slice(0, 20).map((candidate) => (
+      {candidates.map((candidate) => (
         <article className="signal" key={candidate._id}>
           <div className="signal-head">
             <div>
@@ -342,11 +313,11 @@ function ReleaseCandidateList({ candidates }: { candidates: ReleaseCandidateRow[
               </div>
               <div className="meta">
                 <span>{candidate.lab}</span>
-                {candidate.releaseDate ? <span>{candidate.releaseDate}</span> : null}
+                {candidate.releaseDate ? <span>{candidate.releaseDate.slice(0, 10)}</span> : null}
                 <span>{formatTime(candidate.discoveredAt)}</span>
               </div>
             </div>
-            <CandidateStatusPill status={candidate.status} />
+            <CandidateStatusPill candidate={candidate} />
           </div>
           {candidate.modelNames.length > 0 ? (
             <div className="meta">
@@ -358,16 +329,18 @@ function ReleaseCandidateList({ candidates }: { candidates: ReleaseCandidateRow[
             </div>
           ) : null}
           <div className="meta">
-            <span>Gate: {candidate.gateResult.shouldSend ? "pass" : "reject"}</span>
-            <span>Cost: ${candidate.totalCostUsd.toFixed(4)}</span>
+            {candidate.totalCostUsd > 0 ? <span>Cost: ${candidate.totalCostUsd.toFixed(4)}</span> : null}
             {candidate.evidenceDocUrls.length > 0 ? (
               <span>Evidence: {candidate.evidenceDocUrls.length} doc(s)</span>
             ) : null}
           </div>
           {!candidate.gateResult.shouldSend ? (
-            <div className="meta warn">
-              Rejected: {candidate.gateResult.reasons.join("; ")}
+            <div className="meta">
+              {candidate.gateResult.reasons.join("; ").replace("awaiting_classification", "Waiting for the check")}
             </div>
+          ) : null}
+          {candidate.gateResult.shouldSend && candidate.deliveryStatus !== "sent" && candidate.deliveryError ? (
+            <div className="meta danger">{candidate.deliveryError}</div>
           ) : null}
         </article>
       ))}
@@ -375,16 +348,17 @@ function ReleaseCandidateList({ candidates }: { candidates: ReleaseCandidateRow[
   );
 }
 
-function CandidateStatusPill({ status }: { status: string }) {
-  const tone =
-    status === "verified"
-      ? "ok"
-      : status === "rejected" || status === "failed"
-        ? "danger"
-        : status === "processing"
-          ? "accent"
-          : undefined;
-  return <div className={`pill ${tone ?? ""}`}>{status}</div>;
+function CandidateStatusPill({ candidate }: { candidate: ReleaseCandidateRow }) {
+  const { status, deliveryStatus, gateResult } = candidate;
+  if (deliveryStatus === "sent") return <div className="pill ok">sent</div>;
+  if (deliveryStatus === "duplicate") return <div className="pill">already sent</div>;
+  if (status === "failed") return <div className="pill danger">check failed</div>;
+  if (gateResult.shouldSend) {
+    return status === "rejected"
+      ? <div className="pill danger">not sent</div>
+      : <div className="pill accent">release, not sent yet</div>;
+  }
+  return <div className="pill">{status === "rejected" ? "not a release" : "waiting"}</div>;
 }
 
 type VerifiedNoteRow = {
@@ -422,7 +396,7 @@ function VerifiedNoteList({ notes }: { notes: VerifiedNoteRow[] }) {
               </div>
               <div className="meta">
                 <span>{note.lab}</span>
-                {note.releaseDate ? <span>{note.releaseDate}</span> : null}
+                {note.releaseDate ? <span>Released {note.releaseDate.slice(0, 10)}</span> : null}
                 <span>{formatTime(note.createdAt)}</span>
               </div>
             </div>
@@ -472,7 +446,7 @@ function Stat({
   tone,
 }: {
   label: string;
-  value: number;
+  value: number | string;
   tone?: "ok" | "danger" | "warn";
 }) {
   return (

@@ -2,6 +2,8 @@ import { renderSourceFailureAlert } from "./messages";
 import type { SourceFailureAlert } from "./messages";
 import { decodeEntities, filterModelNamesForLab, normalizeWhitespace } from "./text";
 
+const TELEGRAM_TIMEOUT_MS = 20_000;
+
 export type TelegramResult = {
   ok: boolean;
   status: number;
@@ -71,11 +73,18 @@ export async function sendTelegramMessage(
   }
 
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-    const response = await fetchImpl(`https://api.telegram.org/bot${token}/sendMessage`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
-    });
+    let response: Response;
+    try {
+      response = await fetchImpl(`https://api.telegram.org/bot${token}/sendMessage`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(TELEGRAM_TIMEOUT_MS),
+      });
+    } catch {
+      // The error text can contain the address, and with it the token.
+      return { ok: false, status: 0, error: "Telegram could not be reached" };
+    }
 
     const payload = (await response.json().catch(() => null)) as {
       ok?: boolean;
@@ -143,8 +152,12 @@ export async function sendReleasePair(
   message1: string,
   message2: string,
   fetchImpl: typeof fetch = fetch,
+  alertMessageId?: number,
 ): Promise<ReleasePairResult> {
-  let result1 = await sendTelegramMessage(message1, fetchImpl, { parseMode: "HTML" });
+  // On a retry the alert can already be in the chat. Then only the reply is sent.
+  let result1: TelegramResult = alertMessageId !== undefined
+    ? { ok: true, status: 200, messageId: alertMessageId }
+    : await sendTelegramMessage(message1, fetchImpl, { parseMode: "HTML" });
   let message1PlainTextFallback = false;
   if (!result1.ok && result1.status === 400) {
     result1 = await sendTelegramMessage(stripHtmlToPlainText(message1), fetchImpl);

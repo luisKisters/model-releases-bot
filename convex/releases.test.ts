@@ -179,6 +179,23 @@ describe("source sync", () => {
     expect(second.createdSignalFingerprints).toEqual([]);
   });
 
+  test("a 5-minute source is due in the next cron run, also if that run starts early", async () => {
+    const t = convexTest(schema, modules);
+    await t.mutation(internal.registry.syncSources, {
+      sources: [{
+        sourceId: "mistral-rss", provider: "Mistral", label: "Mistral RSS", url: "https://mistral.ai/rss.xml",
+        parser: "rssAtom", confidence: "official", signalType: "release_note", pollEveryMinutes: 5,
+        enabled: true, notify: true,
+      }],
+      now: 1000,
+    });
+    const [source] = await t.query(internal.registry.getDueSources, { now: 1000, limit: 10 });
+    await t.mutation(internal.registry.finishPoll, { now: 5000, unchanged: [{ id: source!._id }], failures: [] });
+
+    expect(await t.query(internal.registry.getDueSources, { now: 6000, limit: 10 })).toHaveLength(0);
+    expect(await t.query(internal.registry.getDueSources, { now: 5 * 60_000, limit: 10 })).toHaveLength(1);
+  });
+
   test("disabled deepseek HuggingFace source after stale sync", async () => {
     const t = convexTest(schema, modules);
     const now = 1000;
@@ -352,6 +369,32 @@ describe("release candidate persistence", () => {
       now: 2100 + 5 * 60_000,
       limit: 10,
     })).toHaveLength(1);
+  });
+
+  test("a delivery that was cut off is taken over, and an alert that arrived is not sent twice", async () => {
+    const t = convexTest(schema, modules);
+    const { id } = await t.mutation(internal.releases.createOrSkipCandidate, {
+      canonicalArticleUrl: "https://qwen.ai/blog/qwen-next", lab: "Qwen", provider: "Qwen", sourceId: "qwen-blog",
+      sourceUrl: "https://qwen.ai/blog", title: "Qwen Next", modelNames: ["Qwen Next"],
+      gateResult: { shouldSend: true, reasons: ["approved"] }, baseline: false, deliveryKey: "k", now: 1000,
+    });
+    const claim = (now: number) => t.mutation(internal.releases.claimCandidateDelivery, { id, deliveryKey: "k", now });
+    const due = async (now: number) =>
+      (await t.query(internal.releases.getPendingApprovedDeliveries, { now, limit: 10 })).length;
+
+    // The first run dies without a result.
+    expect(await claim(2000)).toMatchObject({ claimed: true });
+    expect(await due(2000 + 10 * 60_000)).toBe(0);
+    const later = 2000 + 15 * 60_000;
+    expect(await due(later)).toBe(1);
+
+    // The second run sends the alert, but its reply fails.
+    const second = await claim(later);
+    if (!second.claimed) throw new Error("Expected the delivery to be taken over");
+    await t.mutation(internal.releases.finishCandidateDelivery, {
+      id, receiptId: second.receiptId, status: "failed", telegramMessageId: 7, now: later,
+    });
+    expect(await claim(later + 60 * 60_000)).toMatchObject({ claimed: true, alertMessageId: 7 });
   });
 
   test("marks a retrospectively identified false positive as rejected", async () => {

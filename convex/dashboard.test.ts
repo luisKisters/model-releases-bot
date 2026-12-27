@@ -47,11 +47,6 @@ describe("dashboard overview shape", () => {
         artificialAnalysis: expect.any(Boolean),
       }),
       missingSecrets: expect.any(Array),
-      sources: expect.any(Array),
-      activeSourceCount: expect.any(Number),
-      disabledSourceCount: expect.any(Number),
-      sendableSourceCount: expect.any(Number),
-      discoverySourceCount: expect.any(Number),
       signals: expect.any(Array),
       models: expect.any(Array),
       notifications: expect.any(Array),
@@ -64,7 +59,6 @@ describe("dashboard overview shape", () => {
         rejectedNoteCount: expect.any(Number),
         totalUnsupportedClaims: expect.any(Number),
       }),
-      failedSources: expect.any(Array),
     });
   });
 
@@ -101,13 +95,11 @@ describe("dashboard overview shape", () => {
       now,
     });
 
-    const overview = await t.query(api.dashboard.overview, {});
+    const overview = await t.query(api.dashboard.sources, {});
 
     // anthropic-news is active discovery; openai-news-rss is disabled
     expect(overview.activeSourceCount).toBe(1);
     expect(overview.disabledSourceCount).toBe(1);
-    expect(overview.sendableSourceCount).toBe(0); // no notify=true active source
-    expect(overview.discoverySourceCount).toBe(1); // anthropic-news
   });
 
   test("disabled stale sources appear in sources list", async () => {
@@ -128,36 +120,15 @@ describe("dashboard overview shape", () => {
       now,
     });
 
-    const overview = await t.query(api.dashboard.overview, {});
-    const sourceIds = overview.sources.map((s: { sourceId: string }) => s.sourceId);
+    const overview = await t.query(api.dashboard.sources, {});
+    const sourceIds = overview.sources.map((s) => s.label);
 
-    expect(sourceIds).toContain("openai-news-rss"); // still visible, just disabled
-    expect(sourceIds).toContain("anthropic-news");
+    expect(sourceIds).toContain("OpenAI news"); // still visible, just disabled
+    expect(sourceIds).toContain("Anthropic news");
 
-    const openaiRow = overview.sources.find((s: { sourceId: string }) => s.sourceId === "openai-news-rss");
+    const openaiRow = overview.sources.find((s) => s.label === "OpenAI news");
     expect(openaiRow!.enabled).toBe(false);
     expect(openaiRow!.lastError).toBe("disabled: source removed from registry");
-  });
-
-  test("sendable vs discovery source labeling", async () => {
-    const t = convexTest(schema, modules);
-    const now = 1000;
-
-    await t.mutation(internal.registry.syncSources, {
-      sources: [
-        { ...baseSrc, sourceId: "openai-news-rss" }, // notify: true = sendable
-        discoverySrc,                                   // notify: false = discovery
-      ],
-      now,
-    });
-
-    const overview = await t.query(api.dashboard.overview, {});
-
-    const openaiRow = overview.sources.find((s: { sourceId: string }) => s.sourceId === "openai-news-rss");
-    const anthropicRow = overview.sources.find((s: { sourceId: string }) => s.sourceId === "anthropic-news");
-
-    expect(openaiRow!.notify).toBe(true);   // sendable
-    expect(anthropicRow!.notify).toBe(false); // discovery-only
   });
 
   test("lastSentNotification is null when no sends have occurred", async () => {
@@ -312,6 +283,7 @@ describe("dashboard overview shape", () => {
       now,
     });
 
+    await t.run((ctx) => ctx.db.patch("releaseCandidates", cand.id, { classificationStatus: "done" }));
     const overview = await t.query(api.dashboard.overview, {});
     const row = overview.releaseCandidates.find(
       (c: { canonicalArticleUrl: string }) => c.canonicalArticleUrl === "https://deepseek.com/news/v4c",
@@ -382,22 +354,15 @@ describe("dashboard overview shape", () => {
 
     // Record 10 failures to trigger source_failure signal
     for (let i = 0; i < 10; i++) {
-      await t.mutation(internal.registry.recordPollFailure, {
-        sourceId: "openai-news-rss",
+      await t.mutation(internal.registry.finishPoll, {
         now: now + i * 1000,
-        error: "connection refused",
-        statusCode: 503,
+        unchanged: [],
+        failures: [{ sourceId: "openai-news-rss", error: "connection refused", statusCode: 503 }],
       });
     }
 
-    const overview = await t.query(api.dashboard.overview, {});
-    expect(overview.failedSources.length).toBeGreaterThan(0);
-
-    const failedRow = overview.failedSources.find(
-      (s: { sourceId: string }) => s.sourceId === "openai-news-rss",
-    );
-    expect(failedRow).toBeDefined();
-    expect(failedRow!.failureCount).toBe(10);
-    expect(failedRow!.lastError).toContain("503");
+    const { sources, failedSourceCount } = await t.query(api.dashboard.sources, {});
+    expect(failedSourceCount).toBe(1);
+    expect(sources[0]).toMatchObject({ failureCount: 10, lastError: "503: connection refused" });
   });
 });

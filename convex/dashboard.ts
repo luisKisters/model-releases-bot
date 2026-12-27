@@ -1,4 +1,5 @@
 import { query } from "./_generated/server";
+import type { QueryCtx } from "./_generated/server";
 
 function secretsStatus() {
   return {
@@ -9,29 +10,52 @@ function secretsStatus() {
   };
 }
 
+/** Sources change with every poll, so they have a query of their own. */
+export const sources = query({
+  args: {},
+  handler: async (ctx) => {
+    // All sources, including disabled ones, so that they appear as greyed rows.
+    const all = await ctx.db.query("sources").take(500);
+    const active = all.filter((source) => source.enabled);
+    return {
+      sources: all
+        .map(({ _id, provider, label, url, enabled, failureCount, lastError, lastPolledAt }) => ({
+          _id, provider, label, url, enabled, failureCount, lastError, lastPolledAt,
+        }))
+        .sort(
+          (a, b) =>
+            Number(b.enabled) - Number(a.enabled) ||
+            Number(b.failureCount > 0) - Number(a.failureCount > 0) ||
+            a.provider.localeCompare(b.provider) ||
+            a.label.localeCompare(b.label),
+        ),
+      activeSourceCount: active.length,
+      disabledSourceCount: all.length - active.length,
+      failedSourceCount: active.filter((source) => source.failureCount > 0).length,
+    };
+  },
+});
+
 export const overview = query({
   args: {},
   handler: async (ctx) => {
     const [
-      allSources,
       signals,
       models,
       notifications,
       releaseCandidates,
       verifiedNotes,
     ] = await Promise.all([
-      // All sources — including disabled/stale so they appear as greyed rows
-      ctx.db.query("sources").take(500),
       ctx.db.query("signals").withIndex("by_first_seen").order("desc").take(40),
       ctx.db.query("models").withIndex("by_last_seen").order("desc").take(20),
       ctx.db.query("notifications").withIndex("by_created").order("desc").take(30),
-      ctx.db.query("releaseCandidates").order("desc").take(100),
+      latestCheckedCandidates(ctx),
       ctx.db.query("verifiedReleaseNotes").withIndex("by_created").order("desc").take(20),
     ]);
 
     // Cost totals per release candidate
     const candidatesWithCost = await Promise.all(
-      releaseCandidates.slice(0, 50).map(async (candidate) => {
+      releaseCandidates.map(async (candidate) => {
         const usageRows = await ctx.db
           .query("llmUsageRecords")
           .withIndex("by_candidate", (q) => q.eq("releaseCandidateId", candidate._id))
@@ -82,28 +106,12 @@ export const overview = query({
       .filter(([, configured]) => !configured)
       .map(([key]) => key);
 
-    const activeSources = allSources.filter((s) => s.enabled);
-    const disabledSources = allSources.filter((s) => !s.enabled);
-    const failedSources = activeSources.filter((s) => s.failureCount > 0);
-
     return {
       // Secrets status (no values, only presence)
       telegramConfigured: secrets.telegram,
+      telegramSendsEnabled: process.env.RADAR_TELEGRAM_SEND_ENABLED === "true",
       secrets,
       missingSecrets,
-
-      // Sources: active (enabled) and disabled/stale
-      sources: allSources.sort(
-        (a, b) =>
-          // enabled first, then alpha
-          Number(b.enabled) - Number(a.enabled) ||
-          a.provider.localeCompare(b.provider) ||
-          a.label.localeCompare(b.label),
-      ),
-      activeSourceCount: activeSources.length,
-      disabledSourceCount: disabledSources.length,
-      sendableSourceCount: activeSources.filter((s) => s.notify).length,
-      discoverySourceCount: activeSources.filter((s) => !s.notify).length,
 
       signals,
       models,
@@ -120,8 +128,27 @@ export const overview = query({
       latestSignalCount: signals.length,
       latestModelCount: models.length,
       evalScoreSummary,
-
-      failedSources,
     };
   },
 });
+
+/**
+ * The latest articles that the classifier has read or will read. Everything
+ * else in the table is only remembered: posts of the first poll, old posts and
+ * pages that cannot announce a release.
+ */
+async function latestCheckedCandidates(ctx: QueryCtx) {
+  const lists = await Promise.all(
+    (["pending", "done", "failed"] as const).map((status) =>
+      ctx.db
+        .query("releaseCandidates")
+        .withIndex("by_classification_status_and_next_attempt", (q) => q.eq("classificationStatus", status))
+        .order("desc")
+        .take(20),
+    ),
+  );
+  return lists
+    .flat()
+    .sort((a, b) => b._creationTime - a._creationTime)
+    .slice(0, 20);
+}

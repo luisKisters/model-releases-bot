@@ -44,11 +44,11 @@ Kimi K2 is also used through OpenRouter as the final-message writer.
 
 ### Source Discovery Behavior
 
-1. **Poll.** Every source is read for links to official articles. A source that returns no articles counts as failed, so a broken page or feed is visible on the dashboard and raises the source failure alert after 10 failures.
+1. **Poll.** Every source is read for links to official articles. A page counts as changed only if its list of articles changed. A source that returns no articles counts as failed, so a broken page or feed is visible on the dashboard and raises the source failure alert after 10 failures.
 2. **Eligibility.** `evaluateClassifierEligibility()` checks facts about the URL only: selected lab, official domain, dedicated page. It does not judge the wording.
-3. **Age.** Articles older than 7 days are skipped. After a pause of more than 3 days, articles without a date are skipped too, so a restart does not send old releases.
+3. **Age.** Articles older than 7 days are skipped. After a pause of more than 3 days, articles without a date are skipped too, so a restart does not send old releases. The first poll after a change of the parsers follows the same rule.
 4. **Classification.** The AI classifier reads the article and decides if it is a new release. This is a queue in `releaseCandidates`. A fetch or provider error is retried up to 8 times with growing delays, so an outage delays a release but does not lose it.
-5. **Delivery.** Approved releases go to the evidence, writer, and verifier pipeline.
+5. **Delivery.** Approved releases go to the evidence, writer, and verifier pipeline. A draft that is rejected or has the wrong format is written again up to 3 times. Other errors are retried for up to 7 days. A run that was cut off is taken over after 15 minutes.
 
 The classifier and the summary stages use the DeepSeek model in `DEFAULT_DEEPSEEK_MODEL` (`src/lib/radar/llm.ts`). If classification errors pile up, check first that DeepSeek still serves this model.
 
@@ -125,7 +125,7 @@ npm run telegram:test
 npm run dev
 ```
 
-Convex schedules a polling cron every 5 minutes via `convex/crons.ts`.
+Convex schedules a polling cron every 5 minutes via `convex/crons.ts`. Feeds are read every 5 minutes, pages every 15 and Qwen every 60. The same run starts classification and delivery when something is due.
 
 ## Environment Variables
 
@@ -175,6 +175,16 @@ npx convex env remove TELEGRAM_CHAT_ID --prod
 ```
 
 ## Cost Model
+
+### Convex
+
+A poll run without news is 3 function calls and 16 to 62 KB of database traffic, so the jobs need about 26,000 calls and 0.3 GB a month. To keep it that way:
+
+- Do not write rows that did not change, and do not store anything that nothing reads.
+- The dashboard has one query for the sources, which change with every poll, and one for everything else.
+- Start work with `ctx.scheduler` when it is due. Do not add a second cron for it.
+
+### Models
 
 The bot uses two LLM providers:
 

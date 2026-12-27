@@ -1,6 +1,6 @@
 import { stableHash } from "./hash";
 import { parseSourceContent } from "./parsers";
-import type { PollResult, PollSourceInput } from "./types";
+import type { ParsedSignal, PollResult, PollSourceInput } from "./types";
 
 type FetchLike = typeof fetch;
 
@@ -47,22 +47,6 @@ export async function pollSource(source: PollSourceInput, fetchImpl: FetchLike =
     }
 
     const raw = await response.text();
-    const contentHash = stableHash(raw);
-
-    if (source.lastContentHash && source.lastContentHash === contentHash) {
-      return {
-        ok: true,
-        sourceId: source.sourceId,
-        changed: false,
-        statusCode: response.status,
-        contentHash,
-        etag: response.headers.get("etag") ?? undefined,
-        lastModified: response.headers.get("last-modified") ?? undefined,
-        parsedSignals: [],
-        itemCount: 0,
-      };
-    }
-
     const parsedSignals = parseSourceContent(source, raw);
 
     // A source that answers 200 but yields nothing is broken, not quiet. Report
@@ -73,6 +57,22 @@ export async function pollSource(source: PollSourceInput, fetchImpl: FetchLike =
         sourceId: source.sourceId,
         statusCode: response.status,
         error: "No articles found. The page layout or feed format may have changed.",
+      };
+    }
+
+    const contentHash = articleListHash(parsedSignals);
+
+    if (source.lastContentHash === contentHash) {
+      return {
+        ok: true,
+        sourceId: source.sourceId,
+        changed: false,
+        statusCode: response.status,
+        contentHash,
+        etag: response.headers.get("etag") ?? undefined,
+        lastModified: response.headers.get("last-modified") ?? undefined,
+        parsedSignals: [],
+        itemCount: 0,
       };
     }
 
@@ -94,6 +94,22 @@ export async function pollSource(source: PollSourceInput, fetchImpl: FetchLike =
       error: error instanceof Error ? error.message : String(error),
     };
   }
+}
+
+const LIST_HASH_PREFIX = "list:";
+
+/**
+ * Hash of the articles on a page. Many pages contain a build ID or a token that
+ * differs on every request, so a hash of the raw page changes without news.
+ */
+function articleListHash(signals: ParsedSignal[]): string {
+  const articles = signals.map((signal) => `${signal.url} ${signal.title}`).sort();
+  return `${LIST_HASH_PREFIX}${stableHash(articles.join("\n"))}`;
+}
+
+/** True if this source was read before, but never with the present parsers. */
+export function hasOldContentHash(contentHash: string | undefined): boolean {
+  return Boolean(contentHash) && !contentHash!.startsWith(LIST_HASH_PREFIX);
 }
 
 function acceptHeader(parser: PollSourceInput["parser"]): string {

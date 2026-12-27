@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 import { pollSource } from "../src/lib/radar/poller";
-import { stableHash } from "../src/lib/radar/hash";
 import type { SourceConfig } from "../src/lib/radar/types";
 
 const source: SourceConfig = {
@@ -37,17 +36,18 @@ describe("pollSource", () => {
     }
   });
 
-  it("does not parse unchanged content", async () => {
-    const raw = `<rss><channel><item><title>Released GPT-5.3</title></item></channel></rss>`;
-    const fetchImpl = vi.fn(async () => new Response(raw, { status: 200 }));
+  it("a page counts as changed only if its articles changed, not its build ID", async () => {
+    const page = (build: string, link = "gpt-5-3") =>
+      vi.fn(async () => new Response(
+        `<rss><!-- ${build} --><channel><item><title>Released a model</title><link>https://openai.com/index/${link}/</link></item></channel></rss>`,
+      )) as unknown as typeof fetch;
 
-    const result = await pollSource({ ...source, lastContentHash: stableHash(raw) }, fetchImpl as unknown as typeof fetch);
+    const first = await pollSource(source, page("build-1"));
+    if (!first.ok) throw new Error(first.error);
+    const seen = { ...source, lastContentHash: first.contentHash };
 
-    expect(result.ok).toBe(true);
-    if (result.ok) {
-      expect(result.changed).toBe(false);
-      expect(result.parsedSignals).toHaveLength(0);
-    }
+    expect(await pollSource(seen, page("build-2"))).toMatchObject({ ok: true, changed: false, parsedSignals: [] });
+    expect(await pollSource(seen, page("build-2", "gpt-5-4"))).toMatchObject({ ok: true, changed: true });
   });
 
   it("records fetch failures without throwing", async () => {

@@ -15,6 +15,8 @@ export default defineSchema({
     notify: v.boolean(),
     sourceRole: v.optional(v.string()),
     urlIncludes: v.optional(v.array(v.string())),
+    // Hash of the source list in the code that this row was synced with.
+    registryVersion: v.optional(v.string()),
     nextPollAt: v.number(),
     lastPolledAt: v.optional(v.number()),
     lastSuccessAt: v.optional(v.number()),
@@ -25,6 +27,7 @@ export default defineSchema({
     lastError: v.optional(v.string()),
   }).index("by_source_id", ["sourceId"]).index("by_next_poll", ["enabled", "nextPollAt"]),
 
+  // Not written any more, because nothing reads it. Kept for the existing rows.
   snapshots: defineTable({
     sourceId: v.string(),
     contentHash: v.string(),
@@ -76,6 +79,7 @@ export default defineSchema({
     .index("by_created", ["createdAt"])
     .index("by_release_key", ["releaseKey"]),
 
+  // Not written any more, because nothing reads it. Kept for the existing rows.
   pollRuns: defineTable({
     startedAt: v.number(),
     finishedAt: v.optional(v.number()),
@@ -152,6 +156,11 @@ export default defineSchema({
       "classificationNextAttemptAt",
     ])
     .index("by_lab_discovered", ["lab", "discoveredAt"])
+    .index("by_status_and_delivery_status_and_next_attempt", [
+      "status",
+      "deliveryStatus",
+      "deliveryNextAttemptAt",
+    ])
     .index("by_status", ["status"]),
 
   // Article snapshots (sanitized article body/metadata, separate from source hash snapshots)

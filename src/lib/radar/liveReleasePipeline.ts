@@ -85,7 +85,7 @@ export function requireVerifiedV22Pair(
     message1Sections.some((section) => !message1.includes(section)) ||
     message2Sections.some((section) => !message2.includes(section))
   ) {
-    throw new Error(
+    throw new LiveReleaseRejectedError(
       "Verified writer did not produce the required v2.2 AI-summary/Artificial-Analysis two-message format; refusing the legacy one-card fallback.",
     );
   }

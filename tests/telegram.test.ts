@@ -84,6 +84,19 @@ describe("sendTelegramMessage HTML + reply options", () => {
 });
 
 describe("sendReleasePair", () => {
+  it("sends only the reply if the alert is already in the chat", async () =>
+    withTelegramEnv(async () => {
+      const fakeFetch = vi.fn().mockResolvedValue(jsonResponse(200, { ok: true, result: { message_id: 101 } }));
+      const result = await sendReleasePair("<b>Message 1</b>", "<b>Message 2</b>", fakeFetch, 100);
+
+      expect(result.ok).toBe(true);
+      expect(fakeFetch).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(fakeFetch.mock.calls[0][1].body as string)).toMatchObject({
+        text: "<b>Message 2</b>",
+        reply_to_message_id: 100,
+      });
+    }));
+
   it("sends message1 then message2 as a threaded reply to message1's id", async () =>
     withTelegramEnv(async () => {
       const fakeFetch = vi

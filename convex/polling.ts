@@ -1,7 +1,8 @@
 import { internalAction } from "./_generated/server";
-import type { Doc } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
-import { pollSource } from "../src/lib/radar/poller";
+import { stableHash } from "../src/lib/radar/hash";
+import { hasOldContentHash, pollSource } from "../src/lib/radar/poller";
 import { sourceRegistry } from "../src/lib/radar/sources";
 import { fetchArticle } from "../src/lib/radar/articleFetch";
 import { evaluateClassifierEligibility } from "../src/lib/radar/articleGate";
@@ -13,8 +14,9 @@ import { isStaleRelease } from "../src/lib/radar/dates";
 import { buildReleaseDeliveryKey } from "../src/lib/radar/deliveryKey";
 import { CostTracker, createLlmRouter } from "../src/lib/radar/llm";
 import { sendSourceFailureAlert } from "../src/lib/radar/telegram";
-import type { ParsedSignal, PollSourceInput, SignalConfidence, SignalType, SourceParser } from "../src/lib/radar/types";
+import type { ParsedSignal, PollSourceInput, PollSuccess, SignalConfidence, SignalType, SourceParser } from "../src/lib/radar/types";
 
+const REGISTRY_VERSION = stableHash(JSON.stringify(sourceRegistry));
 const TELEGRAM_SEND_SPACING_MS = 3200;
 const POLL_BATCH_LIMIT = 40;
 const POLL_CONCURRENCY = 6;
@@ -27,107 +29,90 @@ export const pollDueSources = internalAction({
   args: {},
   handler: async (ctx) => {
     const now = Date.now();
-    const telegramSendsEnabled = process.env.RADAR_TELEGRAM_SEND_ENABLED === "true";
-    await ctx.runMutation(internal.registry.syncSources, { sources: sourceRegistry, now });
 
-    const dueSources = await ctx.runQuery(internal.registry.getDueSources, {
-      now,
-      limit: POLL_BATCH_LIMIT,
-    });
-    const runId = await ctx.runMutation(internal.registry.startPollRun, {
-      now,
-      checkedSources: dueSources.length,
-    });
-
-    let changedSources = 0;
-    let failedSources = 0;
-    let createdSignals = 0;
-    let notificationAttempts = 0;
-    let lastTelegramSendAt = 0;
+    // The list of sources is part of the code, so it changes only with a deploy.
+    const due = { now, limit: POLL_BATCH_LIMIT };
+    let dueSources: Doc<"sources">[] = await ctx.runQuery(internal.registry.getDueSources, due);
+    if (dueSources.length === 0 || dueSources.some((source) => source.registryVersion !== REGISTRY_VERSION)) {
+      await ctx.runMutation(internal.registry.syncSources, {
+        sources: sourceRegistry,
+        registryVersion: REGISTRY_VERSION,
+        now,
+      });
+      dueSources = await ctx.runQuery(internal.registry.getDueSources, due);
+    }
 
     const results = await mapWithConcurrency(dueSources, POLL_CONCURRENCY, async (source) => ({
       source,
       result: await pollSource(toPollInput(source)),
     }));
 
+    const unchanged: Array<Pick<PollSuccess, "contentHash" | "etag" | "lastModified"> & { id: Id<"sources"> }> = [];
+    const failures: Array<{ sourceId: string; error: string; statusCode?: number }> = [];
+
     for (const { source, result } of results) {
-
       if (!result.ok) {
-        failedSources += 1;
-        const failure = await ctx.runMutation(internal.registry.recordPollFailure, {
-          sourceId: result.sourceId,
-          now: Date.now(),
-          error: result.error,
-          statusCode: result.statusCode,
-        });
-
-        for (const notification of telegramSendsEnabled ? failure.notificationsToSend : []) {
-          notificationAttempts += 1;
-          lastTelegramSendAt = await waitForTelegramPace(lastTelegramSendAt);
-          const sent = await sendSourceFailureAlert({
-            sourceId: notification.sourceId,
-            sourceLabel: notification.sourceLabel,
-            error: notification.failureError,
-            timestamp: new Date(Date.now()).toISOString(),
-          });
-          await ctx.runMutation(internal.registry.recordNotification, {
-            fingerprint: notification.fingerprint,
-            channel: "telegram",
-            status: sent.ok ? "sent" : "failed",
-            error: sent.error,
-            now: Date.now(),
-          });
-        }
+        failures.push({ sourceId: result.sourceId, error: result.error, statusCode: result.statusCode });
+        continue;
+      }
+      const { contentHash, etag, lastModified, parsedSignals } = result;
+      if (!result.changed) {
+        unchanged.push({ id: source._id, contentHash, etag, lastModified });
         continue;
       }
 
-      // Queue articles before the content hash is stored. If this action stops
-      // in between, the next poll sees the page as changed and tries again.
-      if (result.parsedSignals.length > 0) {
+      try {
+        // Queue articles before the content hash is stored. If this action stops
+        // in between, the next poll sees the page as changed and tries again.
         await ctx.runMutation(internal.releases.recordDiscoveredArticles, {
           provider: source.provider,
           sourceId: source.sourceId,
           sourceUrl: source.url,
-          now: Date.now(),
-          articles: result.parsedSignals.map((signal) => toDiscoveredArticle(source, signal, now)),
+          now,
+          articles: parsedSignals.map((signal) => toDiscoveredArticle(source, signal, now)),
+        });
+        await ctx.runMutation(internal.registry.recordPollSuccess, {
+          sourceId: source.sourceId,
+          now,
+          statusCode: result.statusCode,
+          contentHash,
+          etag,
+          lastModified,
+          parsedSignals: parsedSignals.map(({ publishedAt: _publishedAt, ...signal }) => signal),
+        });
+      } catch (error) {
+        // One source that cannot be stored must not stop the others.
+        failures.push({
+          sourceId: source.sourceId,
+          error: `Could not be stored: ${error instanceof Error ? error.message : String(error)}`,
         });
       }
-
-      const success = await ctx.runMutation(internal.registry.recordPollSuccess, {
-        sourceId: result.sourceId,
-        now: Date.now(),
-        statusCode: result.statusCode,
-        contentHash: result.contentHash,
-        etag: result.etag,
-        lastModified: result.lastModified,
-        parsedSignals: result.parsedSignals.map(({ publishedAt: _publishedAt, ...signal }) => signal),
-      });
-
-      if (result.changed) {
-        changedSources += 1;
-      }
-      createdSignals += success.createdSignals;
     }
 
-    await ctx.scheduler.runAfter(0, internal.polling.classifyPendingArticles, {});
-
-    if (telegramSendsEnabled) {
-      await ctx.scheduler.runAfter(
-        0,
-        internal.delivery.processApprovedReleaseDeliveries,
-        {},
-      );
-    }
-
-    await ctx.runMutation(internal.registry.finishPollRun, {
-      runId,
-      finishedAt: Date.now(),
-      changedSources,
-      failedSources,
-      createdSignals,
-      notificationAttempts,
-      status: failedSources > 0 ? "completed_with_failures" : "completed",
+    const { notificationsToSend } = await ctx.runMutation(internal.registry.finishPoll, {
+      now,
+      unchanged,
+      failures,
     });
+
+    if (process.env.RADAR_TELEGRAM_SEND_ENABLED !== "true") return;
+    let lastTelegramSendAt = 0;
+    for (const notification of notificationsToSend) {
+      lastTelegramSendAt = await waitForTelegramPace(lastTelegramSendAt);
+      const sent = await sendSourceFailureAlert({
+        sourceId: notification.sourceId,
+        sourceLabel: notification.sourceLabel,
+        error: notification.failureError,
+        timestamp: new Date().toISOString(),
+      });
+      await ctx.runMutation(internal.registry.recordNotification, {
+        fingerprint: notification.fingerprint,
+        channel: "telegram",
+        status: sent.ok ? "sent" : "failed",
+        error: sent.error,
+        now: Date.now(),
+      });
+    }
   },
 });
 
@@ -176,7 +161,10 @@ function toDiscoveredArticle(source: Doc<"sources">, signal: ParsedSignal, now: 
     summary: signal.summary,
   });
   const resumedAfterGap = now - (source.lastSuccessAt ?? 0) > POLL_GAP_MS;
-  const baseline = !source.lastContentHash || (resumedAfterGap && !signal.publishedAt);
+  // The same is true for the first poll with new parsers, which can find old
+  // articles that the former ones did not see.
+  const unsure = resumedAfterGap || hasOldContentHash(source.lastContentHash);
+  const baseline = !source.lastContentHash || (unsure && !signal.publishedAt);
 
   let skipReason: string | null = null;
   if (!eligibility.eligible) skipReason = eligibility.reason;

@@ -12,6 +12,7 @@ import {
   buildReleaseNote,
   renderReleaseNoteAsPlainText,
 } from "../src/lib/radar/messages";
+import { isStaleRelease } from "../src/lib/radar/dates";
 import { buildReleaseDeliveryKey } from "../src/lib/radar/deliveryKey";
 import { sendReleasePair } from "../src/lib/radar/telegram";
 
@@ -44,6 +45,17 @@ export const processApprovedReleaseDeliveries = internalAction({
       return { attempted: 0, reason: "no_pending_release" };
     }
 
+    // Each attempt can cost model calls, so an old release is given up.
+    if (isStaleRelease(new Date(candidate.discoveredAt).toISOString(), Date.now())) {
+      await ctx.runMutation(internal.releases.markCandidateRejected, {
+        id: candidate._id,
+        reason: `Not delivered in time. Last error: ${candidate.deliveryError || "none"}`,
+        now: Date.now(),
+      });
+      await ctx.scheduler.runAfter(0, internal.delivery.processApprovedReleaseDeliveries, {});
+      return { attempted: 0, reason: "too_old" };
+    }
+
     const deliveryKey = candidate.deliveryKey ?? buildReleaseDeliveryKey(
       candidate.provider,
       candidate.modelNames,
@@ -54,6 +66,10 @@ export const processApprovedReleaseDeliveries = internalAction({
       deliveryKey,
       now: Date.now(),
     });
+    // Take the next release at once. The chain ends when none is due.
+    if (claim.claimed || claim.reason === "duplicate") {
+      await ctx.scheduler.runAfter(0, internal.delivery.processApprovedReleaseDeliveries, {});
+    }
     if (!claim.claimed) {
       return { attempted: 0, reason: claim.reason };
     }
@@ -175,6 +191,8 @@ export const processApprovedReleaseDeliveries = internalAction({
     const sent = await sendReleasePair(
       releaseNote.telegramMessage,
       releaseNote.telegramReplyMessage,
+      fetch,
+      claim.alertMessageId,
     );
     await ctx.runMutation(internal.releases.finishCandidateDelivery, {
       id: candidate._id,
