@@ -6,7 +6,7 @@ import {
   formatVerifiedReleaseNote,
   selectReleaseReplayCases,
 } from "../src/lib/radar/releaseMessages";
-import { extractModelNames, filterModelNamesForLab } from "../src/lib/radar/text";
+import { extractModelNames, filterModelNamesForLab, withModelAliases } from "../src/lib/radar/text";
 
 describe("release replay messages", () => {
   it("includes the requested Sonnet 5 replay plus two selected-lab releases", () => {
@@ -91,5 +91,14 @@ describe("release replay messages", () => {
     ]);
     expect(filterModelNamesForLab("MiniMax", extracted)).toEqual(["MiniMax M3"]);
     expect(filterModelNamesForLab("Z.ai", extracted)).toEqual(["GLM-5.2"]);
+  });
+});
+
+describe("withModelAliases", () => {
+  it("adds the API name of an approved model and no comparison model", () => {
+    expect(withModelAliases(["Claude Opus 5"], "Use claude-opus-5. It beats Gemini-3 and Claude Opus 4.")).toEqual([
+      "Claude Opus 5",
+      "claude-opus-5",
+    ]);
   });
 });

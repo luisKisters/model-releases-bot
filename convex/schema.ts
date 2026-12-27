@@ -114,6 +114,16 @@ export default defineSchema({
       v.literal("rejected"),
       v.literal("failed"),
     ),
+    // AI classification is a retryable queue. A fetch or provider error must not
+    // lose a release, because a source reports each article as new only once.
+    classificationStatus: v.optional(
+      v.union(v.literal("pending"), v.literal("done"), v.literal("failed")),
+    ),
+    classificationAttemptCount: v.optional(v.number()),
+    classificationNextAttemptAt: v.optional(v.number()),
+    publishedAt: v.optional(v.string()),
+    // Canonical URL of the fetched article, when it differs from the listing.
+    resolvedUrl: v.optional(v.string()),
     // Set to true on the first run so we never send old releases as new
     baseline: v.boolean(),
     // Telegram delivery is a separate retryable outbox. Keeping it separate
@@ -136,6 +146,11 @@ export default defineSchema({
     error: v.optional(v.string()),
   })
     .index("by_canonical_url", ["canonicalArticleUrl"])
+    .index("by_resolved_url", ["resolvedUrl"])
+    .index("by_classification_status_and_next_attempt", [
+      "classificationStatus",
+      "classificationNextAttemptAt",
+    ])
     .index("by_lab_discovered", ["lab", "discoveredAt"])
     .index("by_status", ["status"]),
 

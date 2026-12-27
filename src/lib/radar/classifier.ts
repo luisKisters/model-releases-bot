@@ -9,6 +9,8 @@ import { completeWithBudget } from "./llm";
 // calls, so non-releases never reach the summarizers or the writer.
 
 export type ReleaseClassifierInput = {
+  /** The lab that owns the page. Needed to reject posts about other labs' models. */
+  lab?: string;
   title: string | null;
   articleText: string;
 };
@@ -34,11 +36,15 @@ export function buildReleaseClassifierEvidence(input: {
   return extractedEvidence || input.title;
 }
 
-const ARTICLE_TEXT_CHAR_LIMIT = 2000;
+const ARTICLE_TEXT_CHAR_LIMIT = 6000;
 
 const SYSTEM_PROMPT = `You are a conservative AI release classifier. Decide whether an article announces a NEW model or a new model VERSION becoming available.
 
 "New model release" means: a new model or a new version of a model is being made available (e.g. launched, released, opened for API/product access).
+
+This covers every kind of model: language, reasoning, coding, vision, image, video, audio, speech, music, embedding, robotics, world and safety models. Previews, betas and open-weight releases count. The model name can be unfamiliar and does not need a version number; do not reject a model because you do not know its name.
+
+If the publishing lab is given, the model must be that lab's OWN model. A lab that hosts, serves, resells or fine-tunes on behalf of customers a model from another company is not releasing it, and neither is a cloud platform or product that adds an existing model.
 
 NOT a release: feature launches, product integrations, partnerships, pricing changes, research papers/blog posts without a new model, region/availability expansion of an already-released model, deprecations, or minor product updates.
 
@@ -49,16 +55,17 @@ Benchmark/application articles about an existing model are NOT releases. A title
 Respond with STRICT JSON only, no prose, no markdown fences, matching exactly this shape:
 {"is_new_model_release": boolean, "model_names": string[], "reason": string}
 
-"model_names" lists the specific model name(s) mentioned, if any. "reason" is a one-sentence explanation of the decision.`;
+"model_names" lists only the newly released model(s), with their full official names such as "Claude Opus 4.5". Do not list older models or models used for comparison. "reason" is a one-sentence explanation of the decision.`;
 
 function buildUserPrompt(input: ReleaseClassifierInput): string {
   const title = input.title ?? "Unknown";
   const text = input.articleText.slice(0, ARTICLE_TEXT_CHAR_LIMIT);
-  return `Title: ${title}\n\nArticle text:\n${text}`;
+  const lab = input.lab ? `Publishing lab: ${input.lab}\n` : "";
+  return `${lab}Title: ${title}\n\nArticle text:\n${text}`;
 }
 
-const EXPLICIT_RELEASE_EVIDENCE =
-  /\b(announc(?:e|ed|ing|es)|introduc(?:e|ed|ing|es)|launch(?:ed|ing|es)?|release(?:d|s|ing)?|unveil(?:ed|s|ing)?|now available|generally available)\b/i;
+export const EXPLICIT_RELEASE_EVIDENCE =
+  /\b(announc(?:e|ed|ing|es)|introduc(?:e|ed|ing|es)|launch(?:ed|ing|es)?|releas(?:e|ed|es|ing)|roll(?:ed|ing)? out|debut(?:s|ed|ing)?|unveil(?:ed|s|ing)?|open[-\s]?sourc(?:e|ed|ing)|ship(?:s|ped|ping)?|available (?:now|today|starting)|now available|generally available)\b/i;
 
 function enforceExplicitReleaseEvidence(
   output: ReleaseClassifierOutput,
@@ -140,9 +147,7 @@ export async function runReleaseClassifier(
   const retryParsed = parseClassifierOutput(retry.text);
   if (retryParsed) return enforceExplicitReleaseEvidence(retryParsed, input);
 
-  return {
-    is_new_model_release: false,
-    model_names: [],
-    reason: "Classifier output could not be parsed after retry; treated as not a release.",
-  };
+  // This is a provider failure and not a verdict. Throw, so that the queue
+  // retries the article instead of storing it as "not a release".
+  throw new Error("Classifier output could not be parsed after retry.");
 }

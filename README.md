@@ -4,7 +4,7 @@
 
 A Next.js + Convex app that watches selected AI labs and sends Telegram alerts for verified model releases.
 
-Only official dedicated model-release articles pass the gate. Discovery feeds, docs, changelogs, catalogs, and benchmark pages can provide evidence but cannot trigger a send on their own.
+A release is sent only when it has an official page of its own from a selected lab and the AI classifier confirms that the page releases a new model of that lab.
 
 ## Selected Labs And Rejection Policy
 
@@ -17,8 +17,13 @@ Only official dedicated model-release articles pass the gate. Discovery feeds, d
 | Google Gemini / DeepMind | Official Google, DeepMind, or Google Developers blog article for a Gemini/DeepMind model release |
 | Mistral | Official Mistral news/article page for a new model release |
 | DeepSeek | Official DeepSeek API docs/news article for a new model release |
-| Meta / Llama | Official AI at Meta blog article for a Llama model release |
+| Meta | Official AI at Meta blog article for a new model release, for example Llama or Muse |
 | xAI | Official xAI news article for a Grok model release |
+| Qwen | Official qwen.ai blog article |
+| Kimi / Moonshot | Official Kimi blog article |
+| Z.ai | Official Z.ai model guide page for a new GLM model |
+| MiniMax | Official MiniMax blog or news article |
+| Xiaomi MiMo | Entry in the official MiMo model release log |
 | NVIDIA Nemotron | Official Nemotron-specific release article only |
 | Deepgram | Official dedicated Deepgram model release article |
 | ElevenLabs | Official dedicated ElevenLabs model release article |
@@ -26,18 +31,26 @@ Only official dedicated model-release articles pass the gate. Discovery feeds, d
 
 ### Always Rejected (Never Sendable)
 
-- Cohere, Qwen, Kimi/Moonshot, Z.ai, MiniMax, Xiaomi MiMo — not monitored labs
+- Cohere — not a monitored lab
+- Posts about another lab's model, for example a cloud launch of a third-party model
+- Articles that are more than 7 days old when the bot first sees them
 - Generic Hugging Face updates (e.g. `deepseek-ai/DeepSeek-V4-Pro-DSpark updated ...`) — discovery evidence only
 - OpenRouter catalog pages — discovery evidence only
 - Broad NVIDIA hardware/platform/inference posts — must be Nemotron-specific
 - AI Studio model docs, OpenRouter Gemini pages — not an official blog article
 - Changelog-only pages, docs-index-only pages, catalog-row-only pages, benchmark-only pages, social posts, third-party articles
 
-Kimi K2 is used through OpenRouter as the final-message writer. It is not a monitored lab.
+Kimi K2 is also used through OpenRouter as the final-message writer.
 
 ### Source Discovery Behavior
 
-Discovery sources (changelogs, feeds, model-card repos, release collections) can surface a candidate URL. That candidate URL is then re-evaluated through the article gate. A discovery source that passes a non-article URL will be rejected at the gate. `notify=false` on a source means it is discovery-only; the bot still fetches it and follows candidate links.
+1. **Poll.** Every source is read for links to official articles. A source that returns no articles counts as failed, so a broken page or feed is visible on the dashboard and raises the source failure alert after 10 failures.
+2. **Eligibility.** `evaluateClassifierEligibility()` checks facts about the URL only: selected lab, official domain, dedicated page. It does not judge the wording.
+3. **Age.** Articles older than 7 days are skipped. After a pause of more than 3 days, articles without a date are skipped too, so a restart does not send old releases.
+4. **Classification.** The AI classifier reads the article and decides if it is a new release. This is a queue in `releaseCandidates`. A fetch or provider error is retried up to 8 times with growing delays, so an outage delays a release but does not lose it.
+5. **Delivery.** Approved releases go to the evidence, writer, and verifier pipeline.
+
+The classifier and the summary stages use the DeepSeek model in `DEFAULT_DEEPSEEK_MODEL` (`src/lib/radar/llm.ts`). If classification errors pile up, check first that DeepSeek still serves this model.
 
 ## Setup
 

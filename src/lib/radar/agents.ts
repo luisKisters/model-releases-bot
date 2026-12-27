@@ -83,6 +83,7 @@ export type ResearcherInput = {
   article: ExtractedArticle;
   systemCardResult: SystemCardResult;
   benchmarkEvidence: BenchmarkEvidence;
+  approvedModelNames?: string[];
 };
 
 export type ResearcherOutput = {
@@ -268,12 +269,15 @@ export async function runResearcher(input: ResearcherInput): Promise<ResearcherO
   const lab = extractLabFromUrl(article.finalUrl);
   const releaseDate = extractReleaseDateFromArticle(article);
 
-  // Collect model names from benchmark evidence (most reliable), fall back to
-  // pattern extraction from the article text when the benchmark stage found none.
+  // The names from the release classifier win. Without them, use the benchmark
+  // evidence, then pattern extraction from the article text. These two can also
+  // hold models that the article only compares against.
   const rawModelNames = benchmarkEvidence.modelNames.length > 0
     ? benchmarkEvidence.modelNames
     : extractModelNames(`${article.title ?? ""} ${article.body ?? ""}`);
-  const modelNames = filterModelNamesForLab(lab, rawModelNames);
+  const modelNames = input.approvedModelNames?.length
+    ? input.approvedModelNames
+    : filterModelNamesForLab(lab, rawModelNames);
 
   const articleChunks = buildArticleChunks(article);
 
@@ -1385,6 +1389,7 @@ export async function runAgentOrchestration(
     article,
     systemCardResult,
     benchmarkEvidence,
+    approvedModelNames: classifierOutput.model_names,
   });
   options.onStage?.("research_complete");
 

@@ -152,9 +152,8 @@ describe("sourceRegistry — sendable vs discovery roles", () => {
     expect(discovery.length).toBe(1);
   });
 
-  it("Qwen uses official blog/release-note sources only", () => {
+  it("Qwen uses the official blog only", () => {
     const qwenSources = sourceRegistry.filter((s) => s.provider === "Qwen");
-    expect(qwenSources.some((s) => s.sourceId === "qwen-rss" && s.sourceRole === "sendable")).toBe(true);
     expect(qwenSources.some((s) => s.sourceId === "qwen-blog" && s.sourceRole === "discovery")).toBe(true);
     expect(JSON.stringify(qwenSources).toLowerCase()).not.toContain("huggingface");
   });
@@ -277,7 +276,11 @@ describe("findStaleSourcesToDisable — stale source cleanup", () => {
 
 describe("normalizeToDiscoveryCandidates — source adapters", () => {
   it("fully decodes nested HTML entities in Alibaba notice URLs", () => {
-    const source = sourceRegistry.find((s) => s.sourceId === "qwen-model-studio-release-notes")!;
+    const source = {
+      ...sourceRegistry.find((s) => s.sourceId === "anthropic-news")!,
+      provider: "Qwen",
+      url: "https://www.alibabacloud.com/help/en/model-studio/model-release-notes",
+    };
     const [candidate] = normalizeToDiscoveryCandidates(
       source,
       '<a href="/en/notice/detail?_p_lc=1&amp;amp;id=1749">Qwen 3.5 series model launch</a>',
