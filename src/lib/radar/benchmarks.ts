@@ -657,14 +657,19 @@ const VARIANT_QUALIFIERS = new Set([
   "plus", "max", "ultra", "small", "medium", "large", "instant", "preview",
 ]);
 
+/** Labs and the leaderboard write one name as "DeepSeek V4 Pro" or "DeepSeek-V4-Pro". */
+function comparableName(name: string): string {
+  return name.toLowerCase().replace(/[\s_-]+/g, " ").trim();
+}
+
 function entryMatchesModelNames(
   entry: AALeaderboardEntry,
   modelNames: string[],
   allBaseNames: ReadonlySet<string>,
 ): boolean {
-  const baseLower = entry.baseName.toLowerCase().trim();
+  const baseLower = comparableName(entry.baseName);
   return modelNames.some((name) => {
-    const nameLower = name.toLowerCase().trim();
+    const nameLower = comparableName(name);
     if (!nameLower) return false;
     if (baseLower === nameLower) return true;
     if (allBaseNames.has(nameLower)) return false;
@@ -808,7 +813,7 @@ function computePricingComparison(
 
 export function computePlacements(leaderboard: AALeaderboard, modelNames: string[]): ModelPlacements {
   const entries = leaderboard.entries;
-  const allBaseNames = new Set(entries.map((e) => e.baseName.toLowerCase().trim()));
+  const allBaseNames = new Set(entries.map((e) => comparableName(e.baseName)));
 
   const indices: IndexPlacement[] = [];
   for (const index of AA_CAPABILITY_INDICES) {

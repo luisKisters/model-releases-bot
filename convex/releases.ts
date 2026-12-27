@@ -322,7 +322,20 @@ export const claimPendingClassifications = internalMutation({
       )
       .take(Math.max(0, Math.min(args.limit, 25)));
 
+    const claimed = [];
     for (const candidate of due) {
+      // A run that dies does not report its failure, so count its attempt here.
+      if ((candidate.classificationAttemptCount ?? 0) >= MAX_CLASSIFICATION_ATTEMPTS) {
+        await ctx.db.patch(candidate._id, {
+          classificationStatus: "failed",
+          classificationNextAttemptAt: undefined,
+          status: "failed",
+          error: "The classification was cut off too often.",
+          processedAt: args.now,
+        });
+        continue;
+      }
+      claimed.push(candidate);
       // The lease keeps overlapping runs apart. If this run dies, the
       // candidate becomes due again by itself.
       await ctx.db.patch(candidate._id, {
@@ -330,7 +343,7 @@ export const claimPendingClassifications = internalMutation({
         classificationNextAttemptAt: args.now + CLASSIFICATION_LEASE_MS,
       });
     }
-    return due;
+    return claimed;
   },
 });
 

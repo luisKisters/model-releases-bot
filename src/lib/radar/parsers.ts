@@ -73,8 +73,9 @@ function parseRssAtom(source: SourceConfig, raw: string): ParsedSignal[] {
     // Only release-log entries keep a fragment, see extractReleaseLogEntries.
     const link = (tagText(block, "link") || attrText(block, "link", "href"))?.replace(/#.*$/, "");
     const summary = tagText(block, "description") || tagText(block, "summary") || tagText(block, "content");
+    // <updated> is an edit date. It would make an old article look new.
     const publishedAt = toIsoDate(
-      tagText(block, "pubDate") ?? tagText(block, "published") ?? tagText(block, "dc:date") ?? tagText(block, "updated"),
+      tagText(block, "pubDate") ?? tagText(block, "published") ?? tagText(block, "dc:date"),
     );
 
     return signalFromParts(source, title, link, summary ? stripTags(summary) : undefined, publishedAt);

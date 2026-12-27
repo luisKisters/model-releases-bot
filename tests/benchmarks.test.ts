@@ -735,6 +735,8 @@ describe("computePlacements", () => {
     const leaderboard = await loadFixtureLeaderboard();
     const placements = computePlacements(leaderboard, ["Claude Opus 4.8"]);
     expect(placements.indices.length).toBeGreaterThan(0);
+    // The article can spell the name in another way than the leaderboard.
+    expect(computePlacements(leaderboard, ["claude-opus-4.8"]).indices).toEqual(placements.indices);
     for (const index of placements.indices) {
       expect(index.bestRank).toBe(1);
       expect(index.isTop).toBe(true);
