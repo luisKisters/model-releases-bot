@@ -13,7 +13,7 @@ import {
   telegramConfigured,
 } from "../src/lib/radar/telegram.ts";
 import { createLlmRouter, CostTracker, CostCapExceededError } from "../src/lib/radar/llm.ts";
-import { extractModelNames } from "../src/lib/radar/text.ts";
+import { withModelAliases } from "../src/lib/radar/text.ts";
 import { sourceRegistry } from "../src/lib/radar/sources.ts";
 import { pollSource } from "../src/lib/radar/poller.ts";
 // Legacy replay imports (backward compat for --release-ids)
@@ -273,7 +273,7 @@ async function runReleasePipeline(url, { dryRun, sendTg, maxCostUsd, requireBrow
     const gateResult = evaluateClassifierEligibility({
       provider: detectedProvider,
       title: article.title ?? "",
-      url,
+      url: fetchedContent.finalUrl ?? url,
       summary: article.body?.slice(0, 2_000),
     });
     if (!gateResult.eligible) {
@@ -368,7 +368,10 @@ async function runReleasePipeline(url, { dryRun, sendTg, maxCostUsd, requireBrow
       }
 
       // --- Benchmark evidence ---
-      const modelNames = extractModelNames(`${article.title ?? ""} ${article.body ?? ""}`);
+      const modelNames = withModelAliases(
+        classifierOutput.model_names,
+        `${article.title ?? ""} ${article.body ?? ""}`,
+      );
       try {
         benchmarkEvidence = await aggregateBenchmarkEvidence(
           gateResult.lab ?? "Unknown",
@@ -380,6 +383,7 @@ async function runReleasePipeline(url, { dryRun, sendTg, maxCostUsd, requireBrow
             apiKey: process.env.ARTIFICIAL_ANALYSIS_API_KEY,
             timeoutMs: 15_000,
             requireArtificialAnalysis,
+            modelNamesApproved: true,
           },
         );
       } catch (err) {

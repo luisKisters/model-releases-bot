@@ -110,12 +110,20 @@ describe("red-team positive coverage", () => {
       const discoveryOnlySources = sourceRegistry.filter((s) => !s.notify);
       expect(discoveryOnlySources.length).toBeGreaterThan(0);
 
-      const minimalHtml = "<h1>Model released</h1>";
       for (const source of discoveryOnlySources) {
-        const raw = source.parser === "qwenBlogApi"
-          ? JSON.stringify({ data: { articles: [{ title: "Qwen9 released", path: "qwen9" }] } })
-          : minimalHtml;
-        const signals = parseSourceContent(source, raw);
+        const articleUrl = new URL("/blog/new-model", source.url).href;
+        const fixtures: Record<string, string> = {
+          qwenBlogApi: JSON.stringify({ data: { articles: [{ title: "Qwen9 released", path: "qwen9" }] } }),
+          huggingfaceOrg: JSON.stringify([{ id: "lab/new-model" }]),
+          jsonCatalog: JSON.stringify({ data: [{ id: "lab/new-model", name: "New model" }] }),
+          rssAtom: `<rss><item><title>New model released</title><link>${articleUrl}</link></item></rss>`,
+          sitemap: `<urlset><url><loc>${new URL(`${source.urlIncludes?.[0] ?? "/blog/"}new-model`, source.url).href}</loc></url></urlset>`,
+        };
+        const signals = parseSourceContent(
+          source,
+          fixtures[source.parser] ?? `<a href="${articleUrl}">New model released</a>`,
+        );
+        expect(signals.length, `No signal for "${source.sourceId}"`).toBeGreaterThan(0);
         for (const signal of signals) {
           expect(
             signal.shouldNotify,

@@ -73,6 +73,8 @@ export type BenchmarkOptions = {
   fetchImpl?: FetchImpl;
   timeoutMs?: number;
   requireArtificialAnalysis?: boolean;
+  /** Set when the classifier approved the names, so that no name filter drops one. */
+  modelNamesApproved?: boolean;
 };
 
 // --- Lab modality mapping ---
@@ -897,7 +899,9 @@ export async function aggregateBenchmarkEvidence(
   options: BenchmarkOptions = {},
 ): Promise<BenchmarkEvidence> {
   const modality = getLabModalities(lab);
-  const scopedModelNames = filterModelNamesForLab(lab, modelNames);
+  const scopedModelNames = options.modelNamesApproved
+    ? modelNames
+    : filterModelNamesForLab(lab, modelNames);
 
   // Extract vendor claims from article text
   const articleClaims = extractBenchmarkClaims(articleText, "vendor_article", articleUrl);

@@ -11,6 +11,19 @@ describe("findDateInText", () => {
     expect(findDateInText(text)?.slice(0, 10)).toBe(expected);
   });
 
+  it.each([
+    "Building on our December 1, 2026 release, today we introduce Voxtral 4.",
+    "On December 1, 2026 we showed a preview.",
+  ])("ignores a date inside a sentence: %s", (text) => {
+    expect(findDateInText(text)).toBeUndefined();
+  });
+
+  it("reads a labelled date and a date line behind a date in a sentence", () => {
+    expect(findDateInText("published on December 21, 2026")?.slice(0, 10)).toBe("2026-12-21");
+    expect(findDateInText("5 min read December 21, 2026")?.slice(0, 10)).toBe("2026-12-21");
+    expect(findDateInText("After our June 1, 2026 preview | Dec 21, 2026")?.slice(0, 10)).toBe("2026-12-21");
+  });
+
   it("does not read a model version as the day", () => {
     expect(findDateInText("Grok 4.6 Aug 2026")).toBeUndefined();
     expect(findDateInText("Grok 4 Jul 2025")).toBeUndefined();

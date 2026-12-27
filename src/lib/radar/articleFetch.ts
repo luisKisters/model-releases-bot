@@ -53,8 +53,16 @@ async function fetchArticleHtml(
   }
 
   const fetched = await fetchUrl(url, options);
-  const entry = parsedUrl.hash ? extractLogEntry(fetched.body, decodeURIComponent(parsedUrl.hash.slice(1))) : null;
-  return entry ? { ...fetched, finalUrl: url, body: entry } : fetched;
+  if (!parsedUrl.hash) return fetched;
+
+  // Discovery keeps a fragment only for release-log entries. Without the entry,
+  // the whole log would be read as if it were this one release.
+  const entryId = decodeURIComponent(parsedUrl.hash.slice(1));
+  const entry = extractLogEntry(fetched.body, entryId);
+  if (!entry) throw new Error(`Release log has no entry "${entryId}".`);
+  const finalUrl = new URL(fetched.finalUrl);
+  finalUrl.hash = parsedUrl.hash;
+  return { ...fetched, finalUrl: finalUrl.href, body: entry };
 }
 
 /** Cuts one entry out of a release log, from its heading to the next heading of that level. */

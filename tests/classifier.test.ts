@@ -104,16 +104,26 @@ describe("runReleaseClassifier", () => {
     expect(calls[0]?.messages[1]?.content).toContain("Publishing lab: Mistral");
   });
 
-  it("retries once on malformed output, then treats as not-a-release if still unparseable", async () => {
+  it("retries once on malformed output, then throws so that the queue can retry the article", async () => {
     const { router, calls } = makeRouter(["not json at all", "still not json"]);
-    const output = await runReleaseClassifier(
+    await expect(runReleaseClassifier(
       { title: "Ambiguous article", articleText: "Some text." },
       router,
       new CostTracker(10),
-    );
+    )).rejects.toThrow(/could not be parsed/i);
     expect(calls.filter((c) => c.role === "release_classifier")).toHaveLength(2);
-    expect(output.is_new_model_release).toBe(false);
-    expect(output.reason).toMatch(/could not be parsed/i);
+  });
+
+  it("accepts 'ships' as release evidence", async () => {
+    const { router } = makeRouter([
+      JSON.stringify({ is_new_model_release: true, model_names: ["Muse Spark 1.1"], reason: "New model." }),
+    ]);
+    const output = await runReleaseClassifier(
+      { title: "Muse Spark 1.1 ships today", articleText: "Our new multimodal model." },
+      router,
+      new CostTracker(10),
+    );
+    expect(output.is_new_model_release).toBe(true);
   });
 
   it("recovers on retry when the first response is malformed but the second is valid JSON", async () => {

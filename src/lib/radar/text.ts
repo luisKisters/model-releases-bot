@@ -75,6 +75,18 @@ export function extractModelNames(value: string): string[] {
     .slice(0, 12);
 }
 
+/**
+ * Adds other spellings of the approved models from the text, such as the API
+ * name "claude-opus-5". Models that the text only compares against are left out.
+ */
+export function withModelAliases(approvedNames: string[], text: string): string[] {
+  const identity = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const approved = new Set(approvedNames.map(identity));
+  return [
+    ...new Set([...approvedNames, ...extractModelNames(text).filter((name) => approved.has(identity(name)))]),
+  ];
+}
+
 const LAB_MODEL_FILTERS: Record<string, RegExp> = {
   Anthropic: /\b(?:claude|sonnet|opus|haiku)\b/i,
   OpenAI: /\b(?:gpt|o\d|o\d-mini)\b/i,

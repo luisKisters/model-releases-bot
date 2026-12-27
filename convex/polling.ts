@@ -196,10 +196,20 @@ function toDiscoveredArticle(source: Doc<"sources">, signal: ParsedSignal, now: 
 }
 
 async function classifyArticle(candidate: Doc<"releaseCandidates">) {
-  const { article, publishedAt: articleDate } = await fetchArticle(candidate.canonicalArticleUrl, {
+  const { fetched, article, publishedAt: articleDate } = await fetchArticle(candidate.canonicalArticleUrl, {
     timeoutMs: 15_000,
     maxRetries: 1,
   });
+  const destination = evaluateClassifierEligibility({
+    provider: candidate.provider,
+    title: `${candidate.title} ${article.title ?? ""}`,
+    url: fetched.finalUrl,
+    summary: candidate.summary,
+  });
+  // A page that is not public yet often redirects to the listing, so retry.
+  if (!destination.eligible) {
+    throw new Error(`Article redirected to ${fetched.finalUrl} (${destination.reason}).`);
+  }
   // The feed date is explicit, so prefer it to a date read from the page.
   const publishedAt = candidate.publishedAt ?? articleDate;
   // Some labs put the site root as canonical URL on every page. Such a URL

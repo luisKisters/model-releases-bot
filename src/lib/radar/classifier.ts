@@ -65,7 +65,7 @@ function buildUserPrompt(input: ReleaseClassifierInput): string {
 }
 
 export const EXPLICIT_RELEASE_EVIDENCE =
-  /\b(announc(?:e|ed|ing|es)|introduc(?:e|ed|ing|es)|launch(?:ed|ing|es)?|releas(?:e|ed|es|ing)|roll(?:ed|ing)? out|debut(?:s|ed|ing)?|unveil(?:ed|s|ing)?|open[-\s]?sourc(?:e|ed|ing)|available (?:now|today|starting)|now available|generally available)\b/i;
+  /\b(announc(?:e|ed|ing|es)|introduc(?:e|ed|ing|es)|launch(?:ed|ing|es)?|releas(?:e|ed|es|ing)|roll(?:ed|ing)? out|debut(?:s|ed|ing)?|unveil(?:ed|s|ing)?|open[-\s]?sourc(?:e|ed|ing)|ship(?:s|ped|ping)?|available (?:now|today|starting)|now available|generally available)\b/i;
 
 function enforceExplicitReleaseEvidence(
   output: ReleaseClassifierOutput,
@@ -147,9 +147,7 @@ export async function runReleaseClassifier(
   const retryParsed = parseClassifierOutput(retry.text);
   if (retryParsed) return enforceExplicitReleaseEvidence(retryParsed, input);
 
-  return {
-    is_new_model_release: false,
-    model_names: [],
-    reason: "Classifier output could not be parsed after retry; treated as not a release.",
-  };
+  // This is a provider failure and not a verdict. Throw, so that the queue
+  // retries the article instead of storing it as "not a release".
+  throw new Error("Classifier output could not be parsed after retry.");
 }

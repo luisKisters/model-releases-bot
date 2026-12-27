@@ -145,36 +145,41 @@ function extractMeta(html: string, names: string[]): string | null {
 
 function extractJsonLdDate(html: string, field: string): string | null {
   const scripts = [...html.matchAll(/<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)];
-  for (const match of scripts) {
+  const entities = scripts.flatMap((match) => {
     try {
-      const value = findStringField(JSON.parse(match[1] ?? ""), field);
-      if (value) {
-        return value;
-      }
+      return collectEntities(JSON.parse(match[1] ?? "")).filter((entity) => typeof entity[field] === "string");
     } catch {
-      // skip malformed JSON-LD
+      return []; // skip malformed JSON-LD
     }
-  }
-  return null;
+  });
+  // The graph can also date the website or the company, so look for the article.
+  const entity =
+    entities.find((entry) => /Article|BlogPosting|Report/.test(String(entry["@type"]))) ??
+    entities.find((entry) => !/WebSite|Organization|Person/.test(String(entry["@type"])));
+  return entity ? String(entity[field]) : null;
 }
 
 const MIN_ARTICLE_TEXT_LENGTH = 400;
+/** An <article> that holds the page heading is the real one, so it can be short. */
+const MIN_HEADED_ARTICLE_TEXT_LENGTH = 100;
 
 /** JSON-LD often nests the article in an array or in "@graph". */
-function findStringField(value: unknown, field: string): string | null {
-  if (typeof value !== "object" || value === null) return null;
-  const direct = (value as Record<string, unknown>)[field];
-  if (typeof direct === "string") return direct;
-  for (const child of Object.values(value)) {
-    const found = findStringField(child, field);
-    if (found) return found;
-  }
-  return null;
+function collectEntities(value: unknown): Array<Record<string, unknown>> {
+  if (typeof value !== "object" || value === null) return [];
+  return [value as Record<string, unknown>, ...Object.values(value).flatMap(collectEntities)];
 }
 
 function extractBodySection(html: string): string | null {
+  const articles = [...html.matchAll(/<article\b[\s\S]*?<\/article>/gi)].map((match) => match[0]);
+  const headed = articles.find(
+    (section) => /<h1\b/i.test(section) && stripTags(section).length >= MIN_HEADED_ARTICLE_TEXT_LENGTH,
+  );
+  if (headed) return headed;
+
+  // Later <article>s are often related posts. If the first one is too short,
+  // take the whole main part, which holds the announcement in any case.
   const candidates = [
-    ...[...html.matchAll(/<article\b[\s\S]*?<\/article>/gi)].map((match) => match[0]),
+    articles[0],
     html.match(/<main\b[\s\S]*?<\/main>/i)?.[0],
     html.match(/<(?:div|section)[^>]+role=["']main["'][^>]*>[\s\S]*?<\/(?:div|section)>/i)?.[0],
     html.match(/<div[^>]+(?:class|id)=["'][^"']*(?:post|content|entry|article|story|text|body)[^"']*["'][^>]*>[\s\S]*?<\/div>/i)?.[0],

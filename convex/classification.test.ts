@@ -151,7 +151,30 @@ describe("release discovery", () => {
       t.mutation(internal.releases.finishClassification, {
         id, approved: true, reason: "New model.", modelNames: ["Gemini Helium"], deliveryKey: "k", resolvedUrl, now: NOW,
       });
-    expect(await finish(claimed[0]!._id, "https://blog.google/helium/")).toEqual({ approved: false });
-    expect(await finish(claimed[1]!._id)).toEqual({ approved: true });
+    expect(await finish(claimed[0]!._id, "https://blog.google/helium/")).toEqual({ approved: true });
+    expect(await finish(claimed[1]!._id)).toEqual({ approved: false });
+  });
+
+  test.each([
+    ["is still waiting", {}, true],
+    ["was rejected", { classificationStatus: "done", status: "rejected" }, true],
+    ["was on the first poll", { baseline: true }, false],
+    ["is known to be old", { publishedAt: "2026-11-01T00:00:00.000Z" }, false],
+  ] as const)("another candidate for the same page that %s: approval kept = %s", async (_name, other, kept) => {
+    const t = convexTest(schema, modules);
+    const article = (url: string) => ({
+      url, lab: "Google Gemini", title: "Introducing Gemini Helium", modelNames: [], skipReason: null, baseline: false,
+    });
+    await t.mutation(internal.releases.recordDiscoveredArticles, {
+      provider: "Google Gemini", sourceId: "deepmind-rss", sourceUrl: "https://deepmind.google/blog/rss.xml", now: NOW,
+      articles: [article("https://deepmind.google/blog/helium/"), article("https://blog.google/helium/")],
+    });
+    const [alias, original] = await candidates(t);
+    await t.run(async (ctx) => await ctx.db.patch("releaseCandidates", original!._id, other));
+
+    expect(await t.mutation(internal.releases.finishClassification, {
+      id: alias!._id, approved: true, reason: "New model.", modelNames: ["Gemini Helium"], deliveryKey: "k",
+      resolvedUrl: "https://blog.google/helium/", now: NOW,
+    })).toEqual({ approved: kept });
   });
 });

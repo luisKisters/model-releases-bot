@@ -5,6 +5,7 @@ import {
 } from "./_generated/server";
 import type { MutationCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
+import { isStaleRelease } from "../src/lib/radar/dates";
 
 // ─── Validators ───────────────────────────────────────────────────────────────
 
@@ -274,7 +275,7 @@ export const recordDiscoveredArticles = internalMutation({
   handler: async (ctx, args) => {
     let queued = 0;
     for (const article of args.articles) {
-      if (await findCandidateByAnyUrl(ctx, article.url)) continue;
+      if ((await findCandidatesByAnyUrl(ctx, article.url)).length > 0) continue;
 
       const queue = article.skipReason === null;
       await ctx.db.insert("releaseCandidates", {
@@ -349,9 +350,17 @@ export const finishClassification = internalMutation({
     const candidate = await ctx.db.get("releaseCandidates", args.id);
     if (candidate?.classificationStatus !== "pending") return { approved: false };
 
-    const original = args.resolvedUrl
-      ? await findCandidateByAnyUrl(ctx, args.resolvedUrl, args.id)
-      : null;
+    // Another candidate for this page blocks the approval only if it was itself
+    // approved, or if it proves that the page is old. One that still waits,
+    // failed or was rejected would otherwise lose the release for both.
+    const urls = [candidate.canonicalArticleUrl, ...(args.resolvedUrl ? [args.resolvedUrl] : [])];
+    const samePage = (
+      await Promise.all(urls.map((url) => findCandidatesByAnyUrl(ctx, url)))
+    ).flat();
+    const original = samePage.find((other) =>
+      other._id !== args.id &&
+      (other.gateResult.shouldSend || other.baseline || isStaleRelease(other.publishedAt, args.now)),
+    );
     const approved = args.approved && !original;
 
     await ctx.db.patch("releaseCandidates", args.id, {
@@ -397,22 +406,18 @@ export const failClassification = internalMutation({
   },
 });
 
-async function findCandidateByAnyUrl(
-  ctx: MutationCtx,
-  url: string,
-  excludeId?: Id<"releaseCandidates">,
-) {
+async function findCandidatesByAnyUrl(ctx: MutationCtx, url: string) {
   const [byListing, byResolved] = await Promise.all([
     ctx.db
       .query("releaseCandidates")
       .withIndex("by_canonical_url", (q) => q.eq("canonicalArticleUrl", url))
-      .take(2),
+      .take(10),
     ctx.db
       .query("releaseCandidates")
       .withIndex("by_resolved_url", (q) => q.eq("resolvedUrl", url))
-      .take(2),
+      .take(10),
   ]);
-  return [...byListing, ...byResolved].find((candidate) => candidate._id !== excludeId) ?? null;
+  return [...byListing, ...byResolved];
 }
 
 export const queueCandidateDelivery = internalMutation({

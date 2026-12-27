@@ -9,7 +9,7 @@ import { fetchArticle } from "./articleFetch";
 import { evaluateClassifierEligibility } from "./articleGate";
 import { CostTracker, createLlmRouter } from "./llm";
 import { extractSystemCards, type SystemCardResult } from "./systemCards";
-import { extractModelNames } from "./text";
+import { extractModelNames, withModelAliases } from "./text";
 import type { ExtractedArticle } from "./types";
 
 export type LiveReleasePipelineInput = {
@@ -105,13 +105,14 @@ export async function runLiveReleasePipeline(
   article.body = article.body ?? input.fallbackSummary ?? input.fallbackTitle;
   input.onStage?.("article_fetch_complete");
 
-  // The classifier has already approved the text. Check only the address here.
+  // The classifier has already approved the text. Check only the address here,
+  // and use the final one, because the text comes from there after a redirect.
   // A keyword gate on the full article rejects real releases, because most of
   // them mention words such as "workflow", "integration" or "benchmark".
   const gate = evaluateClassifierEligibility({
     provider: input.provider,
     title: `${input.fallbackTitle} ${article.title}`,
-    url: input.articleUrl,
+    url: fetched.finalUrl,
     summary: article.body.slice(0, 2_000),
   });
   if (!gate.eligible) {
@@ -130,21 +131,23 @@ export async function runLiveReleasePipeline(
     },
   );
   input.onStage?.("evidence_fetch_complete");
-  const modelNames = uniqueStrings([
-    ...input.approvedModelNames,
-    ...extractModelNames(`${article.title} ${article.body}`),
-  ]);
+  const articleText = `${article.title} ${article.body}`;
+  const modelNamesApproved = input.approvedModelNames.length > 0;
+  const lookupNames = modelNamesApproved
+    ? withModelAliases(input.approvedModelNames, articleText)
+    : extractModelNames(articleText);
   const evidenceChunks = systemCardResult.documents.flatMap((document) => document.chunks);
   const [benchmarkEvidence, leaderboard] = await Promise.all([
     aggregateBenchmarkEvidence(
       gate.lab ?? input.provider,
-      modelNames,
+      lookupNames,
       article.body,
       article.canonicalUrl ?? article.finalUrl,
       evidenceChunks,
       {
         apiKey: input.artificialAnalysisApiKey,
         timeoutMs: 15_000,
+        modelNamesApproved,
       },
     ),
     fetchAALeaderboard({
@@ -172,7 +175,7 @@ export async function runLiveReleasePipeline(
       leaderboard,
       classifierOutput: {
         is_new_model_release: true,
-        model_names: modelNames,
+        model_names: input.approvedModelNames,
         reason: "Candidate was already approved by the live release classifier.",
       },
       onStage: input.onStage,
@@ -188,14 +191,4 @@ export async function runLiveReleasePipeline(
     orchestration,
     tracker,
   };
-}
-
-function uniqueStrings(values: string[]): string[] {
-  const seen = new Set<string>();
-  return values.filter((value) => {
-    const key = value.trim().toLowerCase();
-    if (!key || seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
 }

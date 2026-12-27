@@ -70,7 +70,8 @@ function parseRssAtom(source: SourceConfig, raw: string): ParsedSignal[] {
 
   const signals = blocks.map((block) => {
     const title = tagText(block, "title") || tagText(block, "id") || source.label;
-    const link = tagText(block, "link") || attrText(block, "link", "href");
+    // Only release-log entries keep a fragment, see extractReleaseLogEntries.
+    const link = (tagText(block, "link") || attrText(block, "link", "href"))?.replace(/#.*$/, "");
     const summary = tagText(block, "description") || tagText(block, "summary") || tagText(block, "content");
     const publishedAt = toIsoDate(
       tagText(block, "pubDate") ?? tagText(block, "published") ?? tagText(block, "dc:date") ?? tagText(block, "updated"),
@@ -215,6 +216,8 @@ function extractArticleLinks(source: SourceConfig, raw: string): ParsedSignal[] 
     } catch {
       continue;
     }
+
+    url.hash = "";
 
     // A lab can link from one official domain to another, for example x.ai to
     // spacexsi.com, so compare against the lab's domains and not the listing's.

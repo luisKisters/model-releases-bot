@@ -43,6 +43,33 @@ describe("fetchArticle", () => {
     expect(publishedAt).toBe("2026-09-22T00:00:00.000Z");
   });
 
+  it("fails when the entry of a release log is gone", async () => {
+    await expect(fetchArticle("https://mimo.mi.com/docs/en-US/updates/model#gone", {
+      fetchImpl: respondWith(`<main><h2 id="old">2026-06-02 Old</h2><p>Old entry.</p></main>`),
+    })).rejects.toThrow(/no entry "gone"/);
+  });
+
+  it.each([
+    ["with its own heading", `<article><h1>Muse 2</h1>${"Muse 2 is here. ".repeat(12)}</article>`],
+    ["below the page heading", `<h1>Muse 2</h1><article>${"Muse 2 is here. ".repeat(12)}</article>`],
+  ])("keeps a short announcement %s when a related post is longer", async (_name, announcement) => {
+    const { article } = await fetchArticle("https://ai.meta.com/blog/muse-2/", {
+      fetchImpl: respondWith(`<body>${announcement}<article>${longText}</article></body>`),
+    });
+
+    expect(article.body).toContain("Muse 2 is here.");
+  });
+
+  it("reads the JSON-LD date of the article and not of the website", async () => {
+    const { publishedAt } = await fetchArticle("https://www.kimi.com/blog/kimi-k3", {
+      fetchImpl: respondWith(
+        `<script type="application/ld+json">{"@graph":[{"@type":"WebSite","datePublished":"2020-01-01"},{"@type":"Article","datePublished":"2026-12-22"}]}</script><article>${longText}</article>`,
+      ),
+    });
+
+    expect(publishedAt).toBe("2026-12-22T00:00:00.000Z");
+  });
+
   it("finds a publication date nested in JSON-LD", async () => {
     const { publishedAt } = await fetchArticle("https://www.kimi.com/blog/kimi-k3", {
       fetchImpl: respondWith(
