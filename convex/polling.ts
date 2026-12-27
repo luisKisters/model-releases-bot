@@ -1,19 +1,27 @@
 import { internalAction } from "./_generated/server";
+import type { Doc } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { pollSource } from "../src/lib/radar/poller";
 import { sourceRegistry } from "../src/lib/radar/sources";
-import { evaluateArticleGate } from "../src/lib/radar/articleGate";
-import { extractArticle } from "../src/lib/radar/browserTools";
+import { fetchArticle } from "../src/lib/radar/articleFetch";
+import { evaluateClassifierEligibility } from "../src/lib/radar/articleGate";
 import {
   buildReleaseClassifierEvidence,
   runReleaseClassifier,
-  type ReleaseClassifierOutput,
 } from "../src/lib/radar/classifier";
+import { isStaleRelease } from "../src/lib/radar/dates";
+import { buildReleaseDeliveryKey } from "../src/lib/radar/deliveryKey";
 import { CostTracker, createLlmRouter } from "../src/lib/radar/llm";
 import { sendSourceFailureAlert } from "../src/lib/radar/telegram";
-import type { PollSourceInput, SignalConfidence, SignalType, SourceParser } from "../src/lib/radar/types";
+import type { ParsedSignal, PollSourceInput, SignalConfidence, SignalType, SourceParser } from "../src/lib/radar/types";
 
 const TELEGRAM_SEND_SPACING_MS = 3200;
+const POLL_BATCH_LIMIT = 40;
+const POLL_CONCURRENCY = 6;
+const CLASSIFY_BATCH_LIMIT = 16;
+const CLASSIFY_CONCURRENCY = 4;
+// After a longer gap, "not seen before" no longer means "new".
+const POLL_GAP_MS = 3 * 24 * 60 * 60_000;
 
 export const pollDueSources = internalAction({
   args: {},
@@ -22,7 +30,10 @@ export const pollDueSources = internalAction({
     const telegramSendsEnabled = process.env.RADAR_TELEGRAM_SEND_ENABLED === "true";
     await ctx.runMutation(internal.registry.syncSources, { sources: sourceRegistry, now });
 
-    const dueSources = await ctx.runQuery(internal.registry.getDueSources, { now, limit: 12 });
+    const dueSources = await ctx.runQuery(internal.registry.getDueSources, {
+      now,
+      limit: POLL_BATCH_LIMIT,
+    });
     const runId = await ctx.runMutation(internal.registry.startPollRun, {
       now,
       checkedSources: dueSources.length,
@@ -34,8 +45,12 @@ export const pollDueSources = internalAction({
     let notificationAttempts = 0;
     let lastTelegramSendAt = 0;
 
-    for (const source of dueSources) {
-      const result = await pollSource(toPollInput(source));
+    const results = await mapWithConcurrency(dueSources, POLL_CONCURRENCY, async (source) => ({
+      source,
+      result: await pollSource(toPollInput(source)),
+    }));
+
+    for (const { source, result } of results) {
 
       if (!result.ok) {
         failedSources += 1;
@@ -66,6 +81,18 @@ export const pollDueSources = internalAction({
         continue;
       }
 
+      // Queue articles before the content hash is stored. If this action stops
+      // in between, the next poll sees the page as changed and tries again.
+      if (result.parsedSignals.length > 0) {
+        await ctx.runMutation(internal.releases.recordDiscoveredArticles, {
+          provider: source.provider,
+          sourceId: source.sourceId,
+          sourceUrl: source.url,
+          now: Date.now(),
+          articles: result.parsedSignals.map((signal) => toDiscoveredArticle(source, signal, now)),
+        });
+      }
+
       const success = await ctx.runMutation(internal.registry.recordPollSuccess, {
         sourceId: result.sourceId,
         now: Date.now(),
@@ -73,71 +100,16 @@ export const pollDueSources = internalAction({
         contentHash: result.contentHash,
         etag: result.etag,
         lastModified: result.lastModified,
-        parsedSignals: result.parsedSignals,
+        parsedSignals: result.parsedSignals.map(({ publishedAt: _publishedAt, ...signal }) => signal),
       });
 
       if (result.changed) {
         changedSources += 1;
       }
       createdSignals += success.createdSignals;
-
-      // Check every parsed article-like signal, including discovery sources.
-      // The source role controls raw signal notification, but official articles
-      // that pass the article gate should still become release candidates.
-      const createdSignalFingerprints = new Set(success.createdSignalFingerprints);
-      for (const signal of result.parsedSignals) {
-        if (!signal.url) continue;
-        if (!createdSignalFingerprints.has(signal.fingerprint)) continue;
-
-        const gateDecision = evaluateArticleGate({
-          provider: source.provider,
-          title: signal.title,
-          url: signal.url,
-          summary: signal.summary,
-        });
-
-        const isBaseline = !source.lastContentHash;
-        const classifierDecision = gateDecision.shouldSend && !isBaseline
-          ? await classifyReleaseCandidate({
-              title: signal.title,
-              summary: signal.summary,
-              url: signal.url,
-            })
-          : null;
-        const classifierApproved = classifierDecision?.is_new_model_release === true;
-        const shouldSend = gateDecision.shouldSend && classifierApproved;
-        const modelNames = uniqueStrings([
-          ...signal.modelNames,
-          ...(classifierDecision?.model_names ?? []),
-        ]);
-        const candidateResult = await ctx.runMutation(
-          internal.releases.createOrSkipCandidate,
-          {
-            canonicalArticleUrl: signal.url,
-            lab: gateDecision.lab ?? source.provider,
-            provider: source.provider,
-            sourceId: source.sourceId,
-            sourceUrl: source.url,
-            title: signal.title,
-            summary: signal.summary,
-            modelNames,
-            releaseDate: undefined,
-            gateResult: {
-              shouldSend,
-              reasons: [
-                gateDecision.reason,
-                ...(classifierDecision ? [`classifier: ${classifierDecision.reason}`] : []),
-              ],
-            },
-            baseline: isBaseline,
-            deliveryKey: buildReleaseDeliveryKey(source.provider, modelNames, signal.title),
-            now: Date.now(),
-          },
-        );
-
-        void candidateResult;
-      }
     }
+
+    await ctx.scheduler.runAfter(0, internal.polling.classifyPendingArticles, {});
 
     if (telegramSendsEnabled) {
       await ctx.scheduler.runAfter(
@@ -159,77 +131,149 @@ export const pollDueSources = internalAction({
   },
 });
 
-async function classifyReleaseCandidate(input: {
-  title: string;
-  summary?: string;
-  url: string;
-}): Promise<ReleaseClassifierOutput> {
-  try {
-    const article = await extractArticle(input.url, {
-      timeoutMs: 15_000,
-      maxRetries: 1,
-      probeImages: false,
-    });
-    const tracker = new CostTracker(readClassifierCostCap());
-    const router = createLlmRouter({
-      deepseekApiKey: process.env.DEEPSEEK_API_KEY,
-      timeoutMs: 30_000,
+export const classifyPendingArticles = internalAction({
+  args: {},
+  handler: async (ctx): Promise<{ classified: number; approved: number }> => {
+    const candidates: Doc<"releaseCandidates">[] = await ctx.runMutation(
+      internal.releases.claimPendingClassifications,
+      { now: Date.now(), limit: CLASSIFY_BATCH_LIMIT },
+    );
+
+    const approvals = await mapWithConcurrency(candidates, CLASSIFY_CONCURRENCY, async (candidate) => {
+      try {
+        const decision = await classifyArticle(candidate);
+        const result: { approved: boolean } = await ctx.runMutation(
+          internal.releases.finishClassification,
+          { id: candidate._id, ...decision, now: Date.now() },
+        );
+        return result.approved;
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        console.error(`Classification failed for ${candidate.canonicalArticleUrl}, will retry: ${detail}`);
+        await ctx.runMutation(internal.releases.failClassification, {
+          id: candidate._id,
+          error: detail,
+          now: Date.now(),
+        });
+        return false;
+      }
     });
 
-    return await runReleaseClassifier(
-      {
-        title: article.title ?? input.title,
-        articleText: buildReleaseClassifierEvidence({
-          title: input.title,
-          articleBody: article.body,
-          summary: input.summary,
-        }),
-      },
-      router,
-      tracker,
-    );
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    console.error(`Release classification failed closed for ${input.url}: ${detail}`);
+    const approved = approvals.filter(Boolean).length;
+    if (approved > 0 && process.env.RADAR_TELEGRAM_SEND_ENABLED === "true") {
+      await ctx.scheduler.runAfter(0, internal.delivery.processApprovedReleaseDeliveries, {});
+    }
+    return { classified: candidates.length, approved };
+  },
+});
+
+function toDiscoveredArticle(source: Doc<"sources">, signal: ParsedSignal, now: number) {
+  const url = signal.url ?? source.url;
+  const eligibility = evaluateClassifierEligibility({
+    provider: source.provider,
+    title: signal.title,
+    url,
+    summary: signal.summary,
+  });
+  const resumedAfterGap = now - (source.lastSuccessAt ?? 0) > POLL_GAP_MS;
+  const baseline = !source.lastContentHash || (resumedAfterGap && !signal.publishedAt);
+
+  let skipReason: string | null = null;
+  if (!eligibility.eligible) skipReason = eligibility.reason;
+  else if (baseline) skipReason = "baseline";
+  else if (isStaleRelease(signal.publishedAt, now)) skipReason = "stale_article";
+
+  return {
+    url,
+    lab: eligibility.lab ?? source.provider,
+    title: signal.title,
+    summary: signal.summary,
+    modelNames: signal.modelNames,
+    publishedAt: signal.publishedAt,
+    skipReason,
+    baseline,
+  };
+}
+
+async function classifyArticle(candidate: Doc<"releaseCandidates">) {
+  const { article, publishedAt: articleDate } = await fetchArticle(candidate.canonicalArticleUrl, {
+    timeoutMs: 15_000,
+    maxRetries: 1,
+  });
+  // The feed date is explicit, so prefer it to a date read from the page.
+  const publishedAt = candidate.publishedAt ?? articleDate;
+  // Some labs put the site root as canonical URL on every page. Such a URL
+  // would make all their articles look like duplicates of each other.
+  const canonicalUrl = article.canonicalUrl ?? undefined;
+  const resolvedUrl =
+    canonicalUrl &&
+    canonicalUrl !== candidate.canonicalArticleUrl &&
+    !new URL(candidate.canonicalArticleUrl).hash &&
+    evaluateClassifierEligibility({
+      provider: candidate.provider,
+      title: `${candidate.title} ${article.title ?? ""}`,
+      url: canonicalUrl,
+      summary: candidate.summary,
+    }).eligible
+      ? canonicalUrl
+      : undefined;
+
+  if (isStaleRelease(publishedAt, Date.now())) {
     return {
-      is_new_model_release: false,
-      model_names: [],
-      reason: "Article fetch or release classification failed; treated as not a release.",
+      approved: false,
+      reason: `Article is too old (${publishedAt}).`,
+      modelNames: [],
+      deliveryKey: "",
+      publishedAt,
+      resolvedUrl,
     };
   }
+
+  const output = await runReleaseClassifier(
+    {
+      lab: candidate.lab,
+      title: article.title ?? candidate.title,
+      articleText: buildReleaseClassifierEvidence({
+        title: candidate.title,
+        articleBody: article.body,
+        summary: candidate.summary,
+      }),
+    },
+    createLlmRouter({ deepseekApiKey: process.env.DEEPSEEK_API_KEY, timeoutMs: 30_000 }),
+    new CostTracker(readClassifierCostCap()),
+  );
+
+  return {
+    approved: output.is_new_model_release,
+    reason: output.reason,
+    modelNames: output.model_names,
+    deliveryKey: buildReleaseDeliveryKey(candidate.provider, output.model_names, candidate.title),
+    publishedAt,
+    resolvedUrl,
+  };
+}
+
+async function mapWithConcurrency<Input, Output>(
+  items: Input[],
+  concurrency: number,
+  run: (item: Input) => Promise<Output>,
+): Promise<Output[]> {
+  const results = new Array<Output>(items.length);
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+      while (next < items.length) {
+        const index = next++;
+        results[index] = await run(items[index]!);
+      }
+    }),
+  );
+  return results;
 }
 
 function readClassifierCostCap(): number {
   const configured = Number(process.env.MODEL_RELEASES_MAX_COST_USD ?? "1");
   return Number.isFinite(configured) && configured > 0 ? configured : 1;
-}
-
-function uniqueStrings(values: string[]): string[] {
-  const seen = new Set<string>();
-  return values.filter((value) => {
-    const key = value.trim().toLowerCase();
-    if (!key || seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-}
-
-function buildReleaseDeliveryKey(provider: string, modelNames: string[], title: string): string {
-  const normalizedProvider = normalizeDeliveryPart(provider);
-  const genericNames = new Set([normalizedProvider, "gemini", "qwen", "claude", "gpt"]);
-  const models = uniqueStrings(modelNames)
-    .map(normalizeDeliveryPart)
-    .filter((name) => name && !genericNames.has(name))
-    .sort();
-  const identity = models.length > 0 ? models.join("|") : normalizeDeliveryPart(title);
-  return `${normalizedProvider}:${identity}`;
-}
-
-function normalizeDeliveryPart(value: string): string {
-  return value
-    .toLowerCase()
-    .replace(/[^a-z0-9.]+/g, "-")
-    .replace(/^-+|-+$/g, "");
 }
 
 function toPollInput(source: {

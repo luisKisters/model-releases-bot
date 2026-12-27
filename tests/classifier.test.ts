@@ -90,6 +90,20 @@ describe("runReleaseClassifier", () => {
     expect(output.reason).toMatch(/lacked explicit evidence/i);
   });
 
+  it("keeps an approval when the article only says \"releasing\"", async () => {
+    const { router, calls } = makeRouter([
+      JSON.stringify({ is_new_model_release: true, model_names: ["Voxtral 4"], reason: "New model." }),
+    ]);
+    const output = await runReleaseClassifier(
+      { lab: "Mistral", title: "Voxtral 4", articleText: "We are releasing Voxtral 4 today." },
+      router,
+      new CostTracker(10),
+    );
+
+    expect(output.is_new_model_release).toBe(true);
+    expect(calls[0]?.messages[1]?.content).toContain("Publishing lab: Mistral");
+  });
+
   it("retries once on malformed output, then treats as not-a-release if still unparseable", async () => {
     const { router, calls } = makeRouter(["not json at all", "still not json"]);
     const output = await runReleaseClassifier(

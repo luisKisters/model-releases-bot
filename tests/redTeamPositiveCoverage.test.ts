@@ -112,7 +112,10 @@ describe("red-team positive coverage", () => {
 
       const minimalHtml = "<h1>Model released</h1>";
       for (const source of discoveryOnlySources) {
-        const signals = parseSourceContent(source, minimalHtml);
+        const raw = source.parser === "qwenBlogApi"
+          ? JSON.stringify({ data: { articles: [{ title: "Qwen9 released", path: "qwen9" }] } })
+          : minimalHtml;
+        const signals = parseSourceContent(source, raw);
         for (const signal of signals) {
           expect(
             signal.shouldNotify,
@@ -183,7 +186,7 @@ describe("red-team positive coverage", () => {
         sourceRole: "discovery",
       };
 
-      const html = `<h1>Introducing Nova-3: Deepgram's most accurate model</h1>`;
+      const html = `<a href="/learn/nova-3">Introducing Nova-3: Deepgram's most accurate model</a>`;
       const signals = parseSourceContent(deepgramBlog, html);
       expect(signals.length).toBeGreaterThan(0);
 

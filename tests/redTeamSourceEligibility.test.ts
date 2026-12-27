@@ -213,11 +213,9 @@ describe("red-team source eligibility", () => {
     const expectedDiscovery = [
       "anthropic-engineering",
       "qwen-blog",
-      "qwen-model-studio-release-notes",
       "kimi-blog",
       "kimi-platform-blog",
       "zai-docs-sitemap",
-      "zai-release-notes",
       "minimax-news",
       "minimax-blog",
       "minimax-model-release-notes",

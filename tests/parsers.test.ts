@@ -93,4 +93,81 @@ describe("parseSourceContent", () => {
     expect(signals.some((signal) => signal.url === "https://www.kimi.com/resources/kimi-k2-7-code")).toBe(true);
     expect(signals.some((signal) => signal.url?.includes("/products/"))).toBe(false);
   });
+
+  it("keeps RSS titles, summaries and dates that are wrapped in CDATA", () => {
+    const [signal] = parseSourceContent(
+      baseSource,
+      `<rss><channel><item>
+        <title><![CDATA[Introducing GPT-Live-1.2 with full-duplex video]]></title>
+        <description><![CDATA[<p>A new voice model.</p>]]></description>
+        <link>https://openai.com/index/introducing-gpt-live-1-2</link>
+        <pubDate>Fri, 18 Dec 2026 00:00:00 GMT</pubDate>
+      </item></channel></rss>`,
+    );
+
+    expect(signal).toMatchObject({
+      title: "Introducing GPT-Live-1.2 with full-duplex video",
+      summary: "A new voice model.",
+      publishedAt: "2026-12-18T00:00:00.000Z",
+    });
+  });
+
+  it("finds articles whose model family is not in any keyword list", () => {
+    const signals = parseSourceContent(
+      { ...baseSource, provider: "Mistral", url: "https://mistral.ai/news", parser: "html" },
+      `<a href="/news/voxtral-3">Voxtral 3</a><a href="/news/category/product">Product</a><a href="/pricing">Pricing</a>`,
+    );
+
+    expect(signals.map((signal) => signal.url)).toEqual(["https://mistral.ai/news/voxtral-3"]);
+  });
+
+  it("uses the headline when a card links the same article several times", () => {
+    const signals = parseSourceContent(
+      { ...baseSource, provider: "Meta Llama", url: "https://ai.meta.com/blog/", parser: "html" },
+      `<a href="/blog/muse-spark/">FEATURED</a><a href="/blog/muse-spark/">Introducing Muse Spark 1.1</a><a href="/blog/muse-spark/">Learn More</a>`,
+    );
+
+    expect(signals.map((signal) => signal.title)).toEqual(["Introducing Muse Spark 1.1"]);
+  });
+
+  it("gives every entry of a one-page release log its own URL and date", () => {
+    const signals = parseSourceContent(
+      { ...baseSource, provider: "Xiaomi MiMo", url: "https://mimo.mi.com/docs/en-US/updates/model", parser: "html" },
+      `<h1 id="model-release">Model Release</h1>
+       <h2 id="2026-09-22-v26">2026-09-22 MiMo-V2.6 Series Release</h2>
+       <h2 id="2026-06-02-asr">2026-06-02 mimo-v2.5-asr Released</h2>`,
+    );
+
+    expect(signals.map((signal) => [signal.url, signal.publishedAt])).toEqual([
+      ["https://mimo.mi.com/docs/en-US/updates/model#2026-09-22-v26", "2026-09-22T00:00:00.000Z"],
+      ["https://mimo.mi.com/docs/en-US/updates/model#2026-06-02-asr", "2026-06-02T00:00:00.000Z"],
+    ]);
+  });
+
+  it("reads the Qwen blog endpoint, newest first", () => {
+    const article = (title: string, path: string, date: string) => ({ title, path, extra: { date } });
+    const signals = parseSourceContent(
+      { ...baseSource, provider: "Qwen", parser: "qwenBlogApi" },
+      JSON.stringify({
+        data: {
+          articles: [
+            article("Qwen3.5", "qwen3.5", "2026-02-16T00:00:00Z"),
+            article("Qwen4-Max", "qwen4-max", "2026-11-16T00:00:00Z"),
+          ],
+        },
+      }),
+    );
+
+    expect(signals.map((signal) => signal.url)).toEqual([
+      "https://qwen.ai/blog?id=qwen4-max",
+      "https://qwen.ai/blog?id=qwen3.5",
+    ]);
+  });
+
+  it("parses a page with very long bracketed script lines quickly", () => {
+    const html = `<script>${"[".repeat(500_000)}</script>${"[".repeat(200_000)}`;
+    const startedAt = performance.now();
+    parseSourceContent({ ...baseSource, parser: "html", url: "https://openai.com/news" }, html);
+    expect(performance.now() - startedAt).toBeLessThan(2_000);
+  });
 });

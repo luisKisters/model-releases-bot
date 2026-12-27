@@ -3,6 +3,7 @@ import {
   internalMutation,
   internalQuery,
 } from "./_generated/server";
+import type { MutationCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 
 // ─── Validators ───────────────────────────────────────────────────────────────
@@ -249,6 +250,170 @@ export const createOrSkipCandidate = internalMutation({
     return { id, created: true };
   },
 });
+
+export const recordDiscoveredArticles = internalMutation({
+  args: {
+    provider: v.string(),
+    sourceId: v.string(),
+    sourceUrl: v.string(),
+    now: v.number(),
+    articles: v.array(
+      v.object({
+        url: v.string(),
+        lab: v.string(),
+        title: v.string(),
+        summary: v.optional(v.string()),
+        modelNames: v.array(v.string()),
+        publishedAt: v.optional(v.string()),
+        // Null queues the article for classification.
+        skipReason: v.union(v.string(), v.null()),
+        baseline: v.boolean(),
+      }),
+    ),
+  },
+  handler: async (ctx, args) => {
+    let queued = 0;
+    for (const article of args.articles) {
+      if (await findCandidateByAnyUrl(ctx, article.url)) continue;
+
+      const queue = article.skipReason === null;
+      await ctx.db.insert("releaseCandidates", {
+        canonicalArticleUrl: article.url,
+        lab: article.lab,
+        provider: args.provider,
+        sourceId: args.sourceId,
+        sourceUrl: args.sourceUrl,
+        title: article.title,
+        summary: article.summary,
+        discoveredAt: args.now,
+        modelNames: article.modelNames,
+        publishedAt: article.publishedAt,
+        gateResult: {
+          shouldSend: false,
+          reasons: [article.skipReason ?? "awaiting_classification"],
+        },
+        status: queue ? "pending" : "rejected",
+        baseline: article.baseline,
+        deliveryAttemptCount: 0,
+        ...(queue
+          ? {
+              classificationStatus: "pending" as const,
+              classificationAttemptCount: 0,
+              classificationNextAttemptAt: args.now,
+            }
+          : {}),
+      });
+      if (queue) queued += 1;
+    }
+    return { queued };
+  },
+});
+
+const MAX_CLASSIFICATION_ATTEMPTS = 8;
+const CLASSIFICATION_LEASE_MS = 10 * 60_000;
+
+export const claimPendingClassifications = internalMutation({
+  args: { now: v.number(), limit: v.number() },
+  handler: async (ctx, args) => {
+    const due = await ctx.db
+      .query("releaseCandidates")
+      .withIndex("by_classification_status_and_next_attempt", (q) =>
+        q.eq("classificationStatus", "pending").lte("classificationNextAttemptAt", args.now),
+      )
+      .take(Math.max(0, Math.min(args.limit, 25)));
+
+    for (const candidate of due) {
+      // The lease keeps overlapping runs apart. If this run dies, the
+      // candidate becomes due again by itself.
+      await ctx.db.patch(candidate._id, {
+        classificationAttemptCount: (candidate.classificationAttemptCount ?? 0) + 1,
+        classificationNextAttemptAt: args.now + CLASSIFICATION_LEASE_MS,
+      });
+    }
+    return due;
+  },
+});
+
+export const finishClassification = internalMutation({
+  args: {
+    id: v.id("releaseCandidates"),
+    approved: v.boolean(),
+    reason: v.string(),
+    modelNames: v.array(v.string()),
+    deliveryKey: v.string(),
+    publishedAt: v.optional(v.string()),
+    resolvedUrl: v.optional(v.string()),
+    now: v.number(),
+  },
+  handler: async (ctx, args) => {
+    const candidate = await ctx.db.get("releaseCandidates", args.id);
+    if (candidate?.classificationStatus !== "pending") return { approved: false };
+
+    const original = args.resolvedUrl
+      ? await findCandidateByAnyUrl(ctx, args.resolvedUrl, args.id)
+      : null;
+    const approved = args.approved && !original;
+
+    await ctx.db.patch("releaseCandidates", args.id, {
+      classificationStatus: "done",
+      classificationNextAttemptAt: undefined,
+      publishedAt: args.publishedAt ?? candidate.publishedAt,
+      resolvedUrl: original ? undefined : args.resolvedUrl,
+      modelNames: args.modelNames.length > 0 ? args.modelNames : candidate.modelNames,
+      gateResult: {
+        shouldSend: approved,
+        reasons: [
+          original ? `duplicate_of: ${original.canonicalArticleUrl}` : `classifier: ${args.reason}`,
+        ],
+      },
+      status: approved ? "pending" : "rejected",
+      processedAt: args.now,
+      ...(approved
+        ? { deliveryStatus: "pending" as const, deliveryKey: args.deliveryKey }
+        : {}),
+    });
+    return { approved };
+  },
+});
+
+export const failClassification = internalMutation({
+  args: { id: v.id("releaseCandidates"), error: v.string(), now: v.number() },
+  handler: async (ctx, args) => {
+    const candidate = await ctx.db.get("releaseCandidates", args.id);
+    if (candidate?.classificationStatus !== "pending") return;
+
+    const attempts = candidate.classificationAttemptCount ?? 1;
+    const exhausted = attempts >= MAX_CLASSIFICATION_ATTEMPTS;
+    const retryDelayMs = Math.min(6 * 60 * 60_000, 5 * 60_000 * 2 ** Math.max(0, attempts - 1));
+    await ctx.db.patch("releaseCandidates", args.id, {
+      classificationStatus: exhausted ? "failed" : "pending",
+      classificationNextAttemptAt: exhausted ? undefined : args.now + retryDelayMs,
+      gateResult: {
+        shouldSend: false,
+        reasons: [`classification_error: ${args.error}`],
+      },
+      ...(exhausted ? { status: "failed" as const, error: args.error, processedAt: args.now } : {}),
+    });
+  },
+});
+
+async function findCandidateByAnyUrl(
+  ctx: MutationCtx,
+  url: string,
+  excludeId?: Id<"releaseCandidates">,
+) {
+  const [byListing, byResolved] = await Promise.all([
+    ctx.db
+      .query("releaseCandidates")
+      .withIndex("by_canonical_url", (q) => q.eq("canonicalArticleUrl", url))
+      .take(2),
+    ctx.db
+      .query("releaseCandidates")
+      .withIndex("by_resolved_url", (q) => q.eq("resolvedUrl", url))
+      .take(2),
+  ]);
+  return [...byListing, ...byResolved].find((candidate) => candidate._id !== excludeId) ?? null;
+}
 
 export const queueCandidateDelivery = internalMutation({
   args: {

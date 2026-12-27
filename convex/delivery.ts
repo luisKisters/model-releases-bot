@@ -12,7 +12,10 @@ import {
   buildReleaseNote,
   renderReleaseNoteAsPlainText,
 } from "../src/lib/radar/messages";
+import { buildReleaseDeliveryKey } from "../src/lib/radar/deliveryKey";
 import { sendReleasePair } from "../src/lib/radar/telegram";
+
+const MAX_WRITER_ATTEMPTS = 3;
 
 type DeliveryProcessResult = {
   attempted: number;
@@ -134,7 +137,10 @@ export const processApprovedReleaseDeliveries = internalAction({
           error: detail,
           now: Date.now(),
         });
-        if (error instanceof LiveReleaseRejectedError) {
+        // The writer is an LLM, so a new draft can pass where this one failed.
+        // One bad draft must not drop a confirmed release for good.
+        const attempt = (candidate.deliveryAttemptCount ?? 0) + 1;
+        if (error instanceof LiveReleaseRejectedError && attempt >= MAX_WRITER_ATTEMPTS) {
           await ctx.runMutation(internal.releases.markCandidateRejected, {
             id: candidate._id,
             reason: detail,
@@ -264,43 +270,4 @@ async function persistLivePipelineEvidence(
 function readCostCap(): number {
   const configured = Number(process.env.MODEL_RELEASES_MAX_COST_USD ?? "1");
   return Number.isFinite(configured) && configured > 0 ? configured : 1;
-}
-
-function buildReleaseDeliveryKey(
-  provider: string,
-  modelNames: string[],
-  title: string,
-): string {
-  const normalizedProvider = normalizeDeliveryPart(provider);
-  const genericNames = new Set([
-    normalizedProvider,
-    "gemini",
-    "qwen",
-    "claude",
-    "gpt",
-  ]);
-  const models = uniqueStrings(modelNames)
-    .map(normalizeDeliveryPart)
-    .filter((name) => name && !genericNames.has(name))
-    .sort();
-  const identity =
-    models.length > 0 ? models.join("|") : normalizeDeliveryPart(title);
-  return `${normalizedProvider}:${identity}`;
-}
-
-function normalizeDeliveryPart(value: string): string {
-  return value
-    .toLowerCase()
-    .replace(/[^a-z0-9.]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-}
-
-function uniqueStrings(values: string[]): string[] {
-  const seen = new Set<string>();
-  return values.filter((value) => {
-    const key = value.trim().toLowerCase();
-    if (!key || seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
 }

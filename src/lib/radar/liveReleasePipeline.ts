@@ -5,9 +5,8 @@ import {
   type AALeaderboardResult,
   type BenchmarkEvidence,
 } from "./benchmarks";
-import { extractArticleFromHtml } from "./browserTools";
-import { evaluateArticleGate } from "./articleGate";
-import { fetchUrl } from "./fetching";
+import { fetchArticle } from "./articleFetch";
+import { evaluateClassifierEligibility } from "./articleGate";
 import { CostTracker, createLlmRouter } from "./llm";
 import { extractSystemCards, type SystemCardResult } from "./systemCards";
 import { extractModelNames } from "./text";
@@ -98,23 +97,24 @@ export async function runLiveReleasePipeline(
   input: LiveReleasePipelineInput,
 ): Promise<LiveReleasePipelineResult> {
   input.onStage?.("article_fetch_started");
-  const fetched = await fetchUrl(input.articleUrl, {
+  const { fetched, article } = await fetchArticle(input.articleUrl, {
     timeoutMs: 20_000,
     maxRetries: 1,
   });
-  const article = extractArticleFromHtml(fetched.body, fetched.finalUrl);
-  article.finalUrl = fetched.finalUrl;
   article.title = article.title ?? input.fallbackTitle;
   article.body = article.body ?? input.fallbackSummary ?? input.fallbackTitle;
   input.onStage?.("article_fetch_complete");
 
-  const gate = evaluateArticleGate({
+  // The classifier has already approved the text. Check only the address here.
+  // A keyword gate on the full article rejects real releases, because most of
+  // them mention words such as "workflow", "integration" or "benchmark".
+  const gate = evaluateClassifierEligibility({
     provider: input.provider,
-    title: article.title,
-    url: article.canonicalUrl ?? article.finalUrl,
+    title: `${input.fallbackTitle} ${article.title}`,
+    url: input.articleUrl,
     summary: article.body.slice(0, 2_000),
   });
-  if (!gate.shouldSend || gate.alertKind !== "model_release") {
+  if (!gate.eligible) {
     throw new LiveReleaseRejectedError(
       `Full-article release gate rejected this candidate: ${gate.reason}.`,
     );
