@@ -5,7 +5,7 @@ import type { FetchImpl } from "./fetching";
 export const DEEPSEEK_BASE_URL = "https://api.deepseek.com/v1";
 export const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 // DeepSeek keeps this alias on its current Flash model. The former default,
-// "deepseek-chat", was shut off on 2026-07-24 and every call failed after that.
+// "deepseek-chat", still answered on 2026-12-27, but DeepSeek announced its end.
 export const DEFAULT_DEEPSEEK_MODEL = "deepseek-flash";
 export const DEFAULT_KIMI_MODEL = "moonshotai/kimi-k2.6";
 

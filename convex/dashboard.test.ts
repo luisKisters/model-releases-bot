@@ -1,11 +1,36 @@
 // @vitest-environment edge-runtime
 /// <reference types="vite/client" />
 import { convexTest } from "convex-test";
-import { expect, test, describe } from "vitest";
+import { afterEach, beforeEach, expect, test, describe, vi } from "vitest";
 import { internal, api } from "./_generated/api";
 import schema from "./schema";
 
 const modules = import.meta.glob("./**/*.ts");
+const PASSWORD = "a-long-test-password";
+
+beforeEach(() => vi.stubEnv("DASHBOARD_PASSWORD", PASSWORD));
+afterEach(() => vi.unstubAllEnvs());
+
+describe("dashboard login", () => {
+  test.each([
+    ["the right password", PASSWORD, PASSWORD, "granted"],
+    ["a wrong password", PASSWORD, "a-long-test-passworx", "wrong_password"],
+    ["only the start of the password", PASSWORD, "a-long", "wrong_password"],
+    ["no password", PASSWORD, "", "wrong_password"],
+    ["no password on a server without one", "", "", "not_set_up"],
+    ["a password that is too short to be safe", "short", "short", "not_set_up"],
+  ])("%s", async (_name, configured, password, expected) => {
+    vi.stubEnv("DASHBOARD_PASSWORD", configured);
+    const t = convexTest(schema, modules);
+
+    expect(await t.query(api.dashboard.access, { password })).toBe(expected);
+    for (const query of [api.dashboard.overview, api.dashboard.sources]) {
+      const result = t.query(query, { password });
+      if (expected === "granted") await expect(result).resolves.toBeDefined();
+      else await expect(result).rejects.toThrow("Login required");
+    }
+  });
+});
 
 const baseSrc = {
   provider: "OpenAI",
@@ -36,7 +61,7 @@ describe("dashboard overview shape", () => {
   test("overview query returns expected top-level keys", async () => {
     const t = convexTest(schema, modules);
 
-    const overview = await t.query(api.dashboard.overview, {});
+    const overview = await t.query(api.dashboard.overview, { password: PASSWORD });
 
     expect(overview).toMatchObject({
       telegramConfigured: expect.any(Boolean),
@@ -64,7 +89,7 @@ describe("dashboard overview shape", () => {
 
   test("secret values are never exposed — only booleans", async () => {
     const t = convexTest(schema, modules);
-    const overview = await t.query(api.dashboard.overview, {});
+    const overview = await t.query(api.dashboard.overview, { password: PASSWORD });
 
     // Secrets object only contains booleans
     for (const [key, val] of Object.entries(overview.secrets)) {
@@ -95,7 +120,7 @@ describe("dashboard overview shape", () => {
       now,
     });
 
-    const overview = await t.query(api.dashboard.sources, {});
+    const overview = await t.query(api.dashboard.sources, { password: PASSWORD });
 
     // anthropic-news is active discovery; openai-news-rss is disabled
     expect(overview.activeSourceCount).toBe(1);
@@ -120,7 +145,7 @@ describe("dashboard overview shape", () => {
       now,
     });
 
-    const overview = await t.query(api.dashboard.sources, {});
+    const overview = await t.query(api.dashboard.sources, { password: PASSWORD });
     const sourceIds = overview.sources.map((s) => s.label);
 
     expect(sourceIds).toContain("OpenAI news"); // still visible, just disabled
@@ -133,7 +158,7 @@ describe("dashboard overview shape", () => {
 
   test("lastSentNotification is null when no sends have occurred", async () => {
     const t = convexTest(schema, modules);
-    const overview = await t.query(api.dashboard.overview, {});
+    const overview = await t.query(api.dashboard.overview, { password: PASSWORD });
     expect(overview.lastSentNotification).toBeNull();
   });
 
@@ -152,7 +177,7 @@ describe("dashboard overview shape", () => {
       now: 2000,
     });
 
-    const overview = await t.query(api.dashboard.overview, {});
+    const overview = await t.query(api.dashboard.overview, { password: PASSWORD });
     expect(overview.lastSentNotification).not.toBeNull();
     expect(overview.lastSentNotification!.status).toBe("sent");
     expect(overview.lastSentNotification!.createdAt).toBe(2000);
@@ -224,7 +249,7 @@ describe("dashboard overview shape", () => {
       now,
     });
 
-    const overview = await t.query(api.dashboard.overview, {});
+    const overview = await t.query(api.dashboard.overview, { password: PASSWORD });
     expect(overview.evalScoreSummary.verifiedNoteCount).toBe(1);
     expect(overview.evalScoreSummary.rejectedNoteCount).toBe(1);
     expect(overview.evalScoreSummary.totalUnsupportedClaims).toBe(2);
@@ -284,7 +309,7 @@ describe("dashboard overview shape", () => {
     });
 
     await t.run((ctx) => ctx.db.patch("releaseCandidates", cand.id, { classificationStatus: "done" }));
-    const overview = await t.query(api.dashboard.overview, {});
+    const overview = await t.query(api.dashboard.overview, { password: PASSWORD });
     const row = overview.releaseCandidates.find(
       (c: { canonicalArticleUrl: string }) => c.canonicalArticleUrl === "https://deepseek.com/news/v4c",
     );
@@ -333,7 +358,7 @@ describe("dashboard overview shape", () => {
       now,
     });
 
-    const overview = await t.query(api.dashboard.overview, {});
+    const overview = await t.query(api.dashboard.overview, { password: PASSWORD });
     const note = overview.verifiedNotes.find(
       (n: { canonicalArticleUrl: string }) => n.canonicalArticleUrl === "https://openai.com/blog/gpt-5",
     );
@@ -361,7 +386,7 @@ describe("dashboard overview shape", () => {
       });
     }
 
-    const { sources, failedSourceCount } = await t.query(api.dashboard.sources, {});
+    const { sources, failedSourceCount } = await t.query(api.dashboard.sources, { password: PASSWORD });
     expect(failedSourceCount).toBe(1);
     expect(sources[0]).toMatchObject({ failureCount: 10, lastError: "503: connection refused" });
   });

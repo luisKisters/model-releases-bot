@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { sourceRegistry } from "../src/lib/radar/sources";
+import { evaluateClassifierEligibility } from "../src/lib/radar/articleGate";
+import { parseSourceContent } from "../src/lib/radar/parsers";
 import { normalizeToDiscoveryCandidates } from "../src/lib/radar/sourceAdapters";
 import { findStaleSourcesToDisable } from "../src/lib/radar/staleSourceSync";
 
@@ -133,6 +135,18 @@ describe("sourceRegistry — sendable vs discovery roles", () => {
     const s = sourceRegistry.find((s) => s.sourceId === "meta-ai-blog");
     expect(s).toBeDefined();
     expect(s!.sourceRole).toBe("discovery");
+  });
+
+  it("reads the Meta blog that announces the Muse models", () => {
+    const s = sourceRegistry.find((s) => s.url === "https://research.meta.ai/blog")!;
+    const signals = parseSourceContent(
+      s,
+      `<a href="/blog/muse-glimmer-1-5"></a><a href="/blog/muse-glimmer-1-5">December 18, 2026 Muse Glimmer 1.5: Local Agentic Models</a>`,
+    );
+    expect(signals).toMatchObject([
+      { url: "https://research.meta.ai/blog/muse-glimmer-1-5", publishedAt: "2026-12-18T00:00:00.000Z" },
+    ]);
+    expect(evaluateClassifierEligibility({ provider: s.provider, title: signals[0]!.title, url: signals[0]!.url }).eligible).toBe(true);
   });
 
   it("xAI news is discovery-only", () => {

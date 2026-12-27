@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import { useConvexConnectionState, useQuery } from "convex/react";
 import { api } from "../../convex/_generated/api";
 
@@ -23,12 +24,78 @@ export function Dashboard({ convexConfigured }: DashboardProps) {
     );
   }
 
-  return <DashboardData />;
+  return <DashboardLogin />;
 }
 
-function DashboardData() {
-  const overview = useQuery(api.dashboard.overview);
-  const sources = useQuery(api.dashboard.sources);
+const PASSWORD_KEY = "radar-dashboard-password";
+
+function DashboardLogin() {
+  // Null until the browser storage was read, so that the form does not flash.
+  const [password, setPassword] = useState<string | null>(null);
+  const access = useQuery(api.dashboard.access, password === null ? "skip" : { password });
+
+  useEffect(() => {
+    let saved = "";
+    try {
+      saved = localStorage.getItem(PASSWORD_KEY) ?? "";
+    } catch {
+      // Without storage, the login lasts until the page is closed.
+    }
+    setPassword(saved);
+  }, []);
+
+  function changePassword(next: string) {
+    try {
+      if (next) localStorage.setItem(PASSWORD_KEY, next);
+      else localStorage.removeItem(PASSWORD_KEY);
+    } catch {
+      // See above.
+    }
+    setPassword(next);
+  }
+
+  if (password !== null && access === "granted") {
+    return <DashboardData password={password} onLogout={() => changePassword("")} />;
+  }
+
+  return (
+    <main className="page">
+      <div className="shell setup">
+        <h1>Model Release Radar</h1>
+        {access === "not_set_up" ? (
+          <p className="subhead">
+            The dashboard is locked, because it has no password yet. Set{" "}
+            <code>DASHBOARD_PASSWORD</code> with at least 16 characters in the Convex environment
+            variables. The Telegram alerts work without it.
+          </p>
+        ) : access === undefined ? (
+          <div className="empty">Loading...</div>
+        ) : (
+          <form
+            className="panel login"
+            onSubmit={(event) => {
+              event.preventDefault();
+              changePassword(String(new FormData(event.currentTarget).get("password") ?? "").trim());
+            }}
+          >
+            <label htmlFor="password">Password</label>
+            <input id="password" name="password" type="password" autoComplete="current-password" required autoFocus />
+            <button type="submit">Log in</button>
+            {password ? (
+              <p className="danger" role="alert">
+                This password is wrong.
+              </p>
+            ) : null}
+          </form>
+        )}
+      </div>
+    </main>
+  );
+}
+
+function DashboardData({ password, onLogout }: { password: string; onLogout: () => void }) {
+  const overview = useQuery(api.dashboard.overview, { password });
+  const sources = useQuery(api.dashboard.sources, { password });
   const { isWebSocketConnected, connectionRetries } = useConvexConnectionState();
   const offline = !isWebSocketConnected && connectionRetries > 0;
 
@@ -53,14 +120,19 @@ function DashboardData() {
             <h1>Model Release Radar</h1>
             <p className="subhead">
               Monitors selected labs for official model release articles. Telegram alerts fire
-              only for verified release notes.
+              only for confirmed releases.
             </p>
           </div>
-          {offline ? (
-            <div className="pill danger">No connection, data may be old</div>
-          ) : (
-            <TelegramPill configured={overview.telegramConfigured} enabled={overview.telegramSendsEnabled} />
-          )}
+          <div className="topbar-side">
+            {offline ? (
+              <div className="pill danger">No connection, data may be old</div>
+            ) : (
+              <TelegramPill configured={overview.telegramConfigured} enabled={overview.telegramSendsEnabled} />
+            )}
+            <button className="pill" type="button" onClick={onLogout}>
+              Log out
+            </button>
+          </div>
         </header>
 
         <section className="status-strip" aria-label="Radar status">

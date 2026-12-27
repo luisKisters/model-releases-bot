@@ -263,6 +263,48 @@ h3 {
   max-width: 760px;
 }
 
+.topbar-side {
+  display: flex;
+  flex-shrink: 0;
+  gap: 8px;
+}
+
+button.pill {
+  border: 0;
+  cursor: pointer;
+}
+
+.login {
+  display: grid;
+  gap: 10px;
+  max-width: 380px;
+}
+
+.login label {
+  font-weight: 700;
+}
+
+.login input,
+.login button {
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.login button {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.login p {
+  margin: 0;
+  color: var(--danger);
+}
+
 code {
   padding: 2px 5px;
   border-radius: 5px;
@@ -272,10 +314,6 @@ code {
 @media (max-width: 900px) {
   .page {
     padding: 18px;
-  }
-
-  .topbar .pill {
-    justify-self: start;
   }
 
   .topbar,

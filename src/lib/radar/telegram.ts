@@ -153,9 +153,10 @@ function stripHtmlToPlainText(html: string): string {
 // v2.2 writer contract. Message 2 is sent as a threaded reply to Message 1. A
 // release must never be dropped because Telegram rejected the writer's HTML —
 // a 400 on either message triggers a tag-stripped plain-text resend.
+// A short alert has no reply, so its message2 is null.
 export async function sendReleasePair(
   message1: string,
-  message2: string,
+  message2: string | null,
   fetchImpl: typeof fetch = fetch,
   progress: { sentAlert?: SentAlert; onAlertSent?: (alert: SentAlert) => Promise<unknown> } = {},
 ): Promise<ReleasePairResult> {
@@ -180,6 +181,16 @@ export async function sendReleasePair(
   }
 
   if (!progress.sentAlert) await progress.onAlertSent?.({ messageId: result1.messageId });
+
+  if (message2 === null) {
+    return {
+      ok: true,
+      message1: result1,
+      message2: null,
+      message1PlainTextFallback,
+      message2PlainTextFallback: false,
+    };
+  }
 
   let result2 = await sendTelegramMessage(message2, fetchImpl, {
     parseMode: "HTML",

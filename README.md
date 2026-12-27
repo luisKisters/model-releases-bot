@@ -47,8 +47,8 @@ Kimi K2 is also used through OpenRouter as the final-message writer.
 1. **Poll.** Every source is read for links to official articles. A page counts as changed only if its list of articles changed. A source that returns no articles counts as failed, so a broken page or feed is visible on the dashboard and raises the source failure alert after 10 failures.
 2. **Eligibility.** `evaluateClassifierEligibility()` checks facts about the URL only: selected lab, official domain, dedicated page. It does not judge the wording.
 3. **Age.** Articles older than 7 days are skipped. After a pause of more than 3 days, articles without a date are skipped too, so a restart does not send old releases. The first poll after a change of the parsers follows the same rule.
-4. **Classification.** The AI classifier reads the article and decides if it is a new release. This is a queue in `releaseCandidates`. A fetch or provider error is retried up to 8 times with growing delays, so an outage delays a release but does not lose it.
-5. **Delivery.** Approved releases go to the evidence, writer, and verifier pipeline. A draft that is rejected or has the wrong format is written again up to 3 times. Other errors are retried for up to 7 days. A run that was cut off is taken over after 15 minutes.
+4. **Classification.** The AI classifier reads the article and decides if it is a new release. This is a queue in `releaseCandidates`. A fetch or provider error is retried with growing delays for about 7 days, so an outage delays a release but does not lose it.
+5. **Delivery.** Approved releases go to the evidence, writer, and verifier pipeline. A failed summary is tried 3 times, about 15 minutes in total. After that, a short alert with the lab, the model and the link is sent. It needs no model, so it also arrives if a provider has no credit. Telegram errors are retried for up to 7 days. A run that was cut off is taken over after 15 minutes.
 
 The classifier and the summary stages use the DeepSeek model in `DEFAULT_DEEPSEEK_MODEL` (`src/lib/radar/llm.ts`). If classification errors pile up, check first that DeepSeek still serves this model.
 
@@ -86,6 +86,7 @@ awk -F= '/^TELEGRAM_CHAT_ID=/{print substr($0, index($0, "=")+1)}' .env.local | 
 awk -F= '/^DEEPSEEK_API_KEY=/{print substr($0, index($0, "=")+1)}' .env.local | npx convex env set DEEPSEEK_API_KEY
 awk -F= '/^OPENROUTER_API_KEY=/{print substr($0, index($0, "=")+1)}' .env.local | npx convex env set OPENROUTER_API_KEY
 awk -F= '/^OPENROUTER_KIMI_MODEL=/{print substr($0, index($0, "=")+1)}' .env.local | npx convex env set OPENROUTER_KIMI_MODEL
+awk -F= '/^DASHBOARD_PASSWORD=/{print substr($0, index($0, "=")+1)}' .env.local | npx convex env set DASHBOARD_PASSWORD
 ```
 
 ### 5. Browser Dependencies (Playwright)
@@ -145,6 +146,7 @@ All required variables are documented in `.env.example` without real values.
 | `ARTIFICIAL_ANALYSIS_API_KEY` | No | Artificial Analysis API key; drives the leaderboard rank/neighbor/pricing data used in the Telegram message's Benchmarks section |
 | `MODEL_RELEASES_MAX_COST_USD` | No | Per-run cost cap in USD; default `1.00` |
 | `RADAR_BROWSER_ENABLED` | No | Set `true` to enable Playwright browser; default `false` |
+| `DASHBOARD_PASSWORD` | For dashboard | Password of the dashboard, at least 16 characters. Without it, the dashboard stays locked |
 
 ## CI And Production Deploys
 

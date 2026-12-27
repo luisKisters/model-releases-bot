@@ -73,8 +73,8 @@ const LAB_RULES: LabRule[] = [
   {
     lab: "Meta Llama",
     providers: ["Meta Llama"],
-    hosts: ["ai.meta.com"],
-    requiredText: /llama/i,
+    hosts: ["ai.meta.com", "research.meta.ai"],
+    requiredText: /llama|muse/i,
   },
   {
     lab: "xAI",

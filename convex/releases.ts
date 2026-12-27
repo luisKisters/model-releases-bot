@@ -307,7 +307,9 @@ export const recordDiscoveredArticles = internalMutation({
   },
 });
 
-const MAX_CLASSIFICATION_ATTEMPTS = 8;
+// With the growing delays below, this is about 7 days. After that the article is
+// too old to send. A shorter limit would lose every release of a longer outage.
+const MAX_CLASSIFICATION_ATTEMPTS = 35;
 const CLASSIFICATION_LEASE_MS = 10 * 60_000;
 // Longer than an action can run. After it, a delivery that still says "sending"
 // was cut off, and another run may take it over.

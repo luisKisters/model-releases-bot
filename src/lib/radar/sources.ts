@@ -36,6 +36,8 @@ export const sourceRegistry: SourceConfig[] = [
   source("deepseek-news", "DeepSeek", "DeepSeek official news", "https://api-docs.deepseek.com/sitemap.xml", "sitemap", "discovery", ["/news/news"]),
 
   source("meta-ai-blog", "Meta Llama", "AI at Meta blog", "https://ai.meta.com/blog/", "html", "discovery"),
+  // Meta announces its Muse models here. The blog above got no new model after July 2026.
+  source("meta-research-blog", "Meta Llama", "Meta AI research blog", "https://research.meta.ai/blog", "html", "discovery"),
 
   source("xai-news", "xAI", "xAI news", "https://x.ai/news", "html", "discovery"),
 

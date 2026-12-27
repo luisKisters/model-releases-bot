@@ -3,7 +3,6 @@ import type { Id } from "./_generated/dataModel";
 import { internalAction } from "./_generated/server";
 import type { ActionCtx } from "./_generated/server";
 import {
-  LiveReleaseRejectedError,
   requireVerifiedV22Pair,
   runLiveReleasePipeline,
   type LiveReleasePipelineResult,
@@ -14,8 +13,11 @@ import {
 } from "../src/lib/radar/messages";
 import { isStaleRelease } from "../src/lib/radar/dates";
 import { buildReleaseDeliveryKey } from "../src/lib/radar/deliveryKey";
+import { buildShortReleaseAlert } from "../src/lib/radar/shortAlert";
 import { sendReleasePair } from "../src/lib/radar/telegram";
 
+// Each attempt costs model calls. After the last one a short alert is sent
+// instead, which needs no model.
 const MAX_WRITER_ATTEMPTS = 3;
 
 type DeliveryProcessResult = {
@@ -79,7 +81,10 @@ export const processApprovedReleaseDeliveries = internalAction({
       { releaseCandidateId: candidate._id },
     );
 
-    if (!releaseNote) {
+    // A run that was cut off counts too, so this can be above the limit.
+    const attempt = (candidate.deliveryAttemptCount ?? 0) + 1;
+    let writerError = candidate.deliveryError;
+    if (!releaseNote && attempt <= MAX_WRITER_ATTEMPTS) {
       try {
         const prepared = await runLiveReleasePipeline({
           articleUrl: candidate.canonicalArticleUrl,
@@ -145,52 +150,29 @@ export const processApprovedReleaseDeliveries = internalAction({
           );
         });
       } catch (error) {
-        const detail = error instanceof Error ? error.message : String(error);
-        await ctx.runMutation(internal.releases.finishCandidateDelivery, {
-          id: candidate._id,
-          receiptId: claim.receiptId,
-          status: "failed",
-          error: detail,
-          now: Date.now(),
-        });
-        // The writer is an LLM, so a new draft can pass where this one failed.
-        // One bad draft must not drop a confirmed release for good.
-        const attempt = (candidate.deliveryAttemptCount ?? 0) + 1;
-        if (error instanceof LiveReleaseRejectedError && attempt >= MAX_WRITER_ATTEMPTS) {
-          await ctx.runMutation(internal.releases.markCandidateRejected, {
+        writerError = error instanceof Error ? error.message : String(error);
+        // The writer is an LLM and services recover, so try again first.
+        if (attempt < MAX_WRITER_ATTEMPTS) {
+          await ctx.runMutation(internal.releases.finishCandidateDelivery, {
             id: candidate._id,
-            reason: detail,
+            receiptId: claim.receiptId,
+            status: "failed",
+            error: writerError,
             now: Date.now(),
           });
+          return { attempted: 1, reason: "preparation_failed", error: writerError };
         }
-        return { attempted: 1, reason: "preparation_failed", error: detail };
       }
     }
 
-    if (
-      releaseNote.verifierStatus !== "verified" ||
-      !releaseNote.telegramReplyMessage
-    ) {
-      const detail =
-        "Stored release note is not a verified v2.2 two-message result; refusing legacy one-card delivery.";
-      await ctx.runMutation(internal.releases.finishCandidateDelivery, {
-        id: candidate._id,
-        receiptId: claim.receiptId,
-        status: "failed",
-        error: detail,
-        now: Date.now(),
-      });
-      await ctx.runMutation(internal.releases.markCandidateRejected, {
-        id: candidate._id,
-        reason: detail,
-        now: Date.now(),
-      });
-      return { attempted: 1, reason: "invalid_stored_note", error: detail };
-    }
-
+    // Never send an unverified summary, but never drop a confirmed release either.
+    const summary =
+      releaseNote?.verifierStatus === "verified" && releaseNote.telegramReplyMessage
+        ? { alert: releaseNote.telegramMessage, reply: releaseNote.telegramReplyMessage }
+        : null;
     const sent = await sendReleasePair(
-      releaseNote.telegramMessage,
-      releaseNote.telegramReplyMessage,
+      summary?.alert ?? buildShortReleaseAlert({ ...candidate, error: writerError }),
+      summary?.reply ?? null,
       fetch,
       {
         sentAlert: claim.sentAlert,
@@ -204,16 +186,19 @@ export const processApprovedReleaseDeliveries = internalAction({
       id: candidate._id,
       receiptId: claim.receiptId,
       status: sent.ok ? "sent" : "failed",
-      error: sent.message1.error ?? sent.message2?.error,
+      error:
+        sent.message1.error ??
+        sent.message2?.error ??
+        (summary ? undefined : `Sent without a summary. ${writerError || "No verified summary."}`),
       telegramMessageId: sent.message1.messageId,
       telegramReplyMessageId: sent.message2?.messageId,
-      releaseNoteId: releaseNote._id,
+      releaseNoteId: summary ? releaseNote?._id : undefined,
       now: Date.now(),
     });
 
     return {
       attempted: 1,
-      reason: sent.ok ? "sent" : "telegram_failed",
+      reason: !sent.ok ? "telegram_failed" : summary ? "sent" : "sent_short",
       messageId: sent.message1.messageId,
       replyMessageId: sent.message2?.messageId,
     };

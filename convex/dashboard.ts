@@ -1,3 +1,4 @@
+import { ConvexError, v } from "convex/values";
 import { query } from "./_generated/server";
 import type { QueryCtx } from "./_generated/server";
 
@@ -10,10 +11,41 @@ function secretsStatus() {
   };
 }
 
+// Anyone can call these queries, not only the page. So each one checks the
+// password itself. There is no limit on attempts, so the password must be long.
+const MIN_PASSWORD_LENGTH = 16;
+
+function checkPassword(password: string): "granted" | "wrong_password" | "not_set_up" {
+  const expected = (process.env.DASHBOARD_PASSWORD ?? "").trim();
+  if (expected.length < MIN_PASSWORD_LENGTH) return "not_set_up";
+  return isSameText(password.trim(), expected) ? "granted" : "wrong_password";
+}
+
+/** Always compares every character, so the time does not show how many were right. */
+function isSameText(actual: string, expected: string): boolean {
+  let difference = actual.length ^ expected.length;
+  for (let index = 0; index < expected.length; index += 1) {
+    difference |= actual.charCodeAt(index) ^ expected.charCodeAt(index);
+  }
+  return difference === 0;
+}
+
+function requireAccess(password: string) {
+  if (checkPassword(password) !== "granted") throw new ConvexError("Login required");
+}
+
+const accessArgs = { password: v.string() };
+
+export const access = query({
+  args: accessArgs,
+  handler: async (_ctx, args) => checkPassword(args.password),
+});
+
 /** Sources change with every poll, so they have a query of their own. */
 export const sources = query({
-  args: {},
-  handler: async (ctx) => {
+  args: accessArgs,
+  handler: async (ctx, args) => {
+    requireAccess(args.password);
     // All sources, including disabled ones, so that they appear as greyed rows.
     const all = await ctx.db.query("sources").take(500);
     const active = all.filter((source) => source.enabled);
@@ -37,8 +69,9 @@ export const sources = query({
 });
 
 export const overview = query({
-  args: {},
-  handler: async (ctx) => {
+  args: accessArgs,
+  handler: async (ctx, args) => {
+    requireAccess(args.password);
     const [
       signals,
       models,
