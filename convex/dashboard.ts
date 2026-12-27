@@ -138,17 +138,31 @@ export const overview = query({
  * pages that cannot announce a release.
  */
 async function latestCheckedCandidates(ctx: QueryCtx) {
-  const lists = await Promise.all(
-    (["pending", "done", "failed"] as const).map((status) =>
+  const lists = await Promise.all([
+    ...(["pending", "done", "failed"] as const).map((status) =>
       ctx.db
         .query("releaseCandidates")
-        .withIndex("by_classification_status_and_next_attempt", (q) => q.eq("classificationStatus", status))
+        .withIndex("by_classification_status", (q) => q.eq("classificationStatus", status))
         .order("desc")
         .take(20),
     ),
-  );
-  return lists
-    .flat()
+    // Releases from before the classification queue have no classification status.
+    ctx.db
+      .query("releaseCandidates")
+      .withIndex("by_status", (q) => q.eq("status", "verified"))
+      .order("desc")
+      .take(20),
+    ...(["pending", "failed"] as const).map((deliveryStatus) =>
+      ctx.db
+        .query("releaseCandidates")
+        .withIndex("by_status_and_delivery_status_and_next_attempt", (q) =>
+          q.eq("status", "pending").eq("deliveryStatus", deliveryStatus),
+        )
+        .order("desc")
+        .take(20),
+    ),
+  ]);
+  return [...new Map(lists.flat().map((candidate) => [candidate._id, candidate])).values()]
     .sort((a, b) => b._creationTime - a._creationTime)
     .slice(0, 20);
 }

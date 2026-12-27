@@ -6,6 +6,7 @@ import {
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import { isStaleRelease } from "../src/lib/radar/dates";
+import { canonicalDeliveryKey } from "../src/lib/radar/deliveryKey";
 
 // ─── Validators ───────────────────────────────────────────────────────────────
 
@@ -471,15 +472,18 @@ export const claimCandidateDelivery = internalMutation({
       return { claimed: false as const, reason: "not_due" as const };
     }
 
-    const receipts = await ctx.db
-      .query("notifications")
-      .withIndex("by_release_key", (q) => q.eq("releaseKey", args.deliveryKey))
-      .order("desc")
-      .take(20);
-    if (receipts.some((receipt) => receipt.status === "sent")) {
+    const deliveryKey = canonicalDeliveryKey(args.deliveryKey);
+    const receipts = await findReceipts(ctx, deliveryKey);
+    if (
+      receipts.some((receipt) =>
+        receipt.status === "sent" ||
+        // Another article sent the alert and still owes its reply.
+        (receipt.alertSent && receipt.releaseCandidateId !== args.id),
+      )
+    ) {
       await ctx.db.patch(args.id, {
         deliveryStatus: "duplicate",
-        deliveryKey: args.deliveryKey,
+        deliveryKey,
         deliveryAttemptedAt: args.now,
         deliveryError: "Already sent from another official source.",
       });
@@ -499,16 +503,20 @@ export const claimCandidateDelivery = internalMutation({
       await ctx.db.patch(receipt._id, { status: "failed", error: "The run stopped before it finished." });
     }
 
+    const earlier = own.find((receipt) => receipt.alertSent || receipt.telegramMessageId !== undefined);
+    const sentAlert = earlier && { messageId: earlier.telegramMessageId };
+
     const receiptId = await ctx.db.insert("notifications", {
       releaseCandidateId: args.id,
-      releaseKey: args.deliveryKey,
+      releaseKey: deliveryKey,
+      ...(sentAlert ? { alertSent: true, telegramMessageId: sentAlert.messageId } : {}),
       channel: "telegram",
       status: "sending",
       createdAt: args.now,
     });
     await ctx.db.patch(args.id, {
       deliveryStatus: "sending",
-      deliveryKey: args.deliveryKey,
+      deliveryKey,
       deliveryAttemptedAt: args.now,
       deliveryNextAttemptAt: args.now + DELIVERY_LEASE_MS,
       deliveryAttemptCount: (candidate.deliveryAttemptCount ?? 0) + 1,
@@ -518,8 +526,40 @@ export const claimCandidateDelivery = internalMutation({
       claimed: true as const,
       receiptId,
       // Set if the alert arrived earlier and only the reply is still missing.
-      alertMessageId: own.find((receipt) => receipt.telegramMessageId !== undefined)?.telegramMessageId,
+      sentAlert,
     };
+  },
+});
+
+async function findReceipts(ctx: MutationCtx, deliveryKey: string) {
+  const firstModel = deliveryKey.split("|")[0];
+  const [present, former] = await Promise.all([
+    ctx.db
+      .query("notifications")
+      .withIndex("by_release_key", (q) => q.eq("releaseKey", deliveryKey))
+      .order("desc")
+      .take(20),
+    // Older keys can name a model twice, for example "openai:gpt-5|gpt-5".
+    ctx.db
+      .query("notifications")
+      .withIndex("by_release_key", (q) =>
+        q.gte("releaseKey", `${firstModel}|`).lt("releaseKey", `${firstModel}}`),
+      )
+      .order("desc")
+      .take(50),
+  ]);
+  return [
+    ...present,
+    ...former.filter(({ releaseKey }) =>
+      releaseKey !== deliveryKey && canonicalDeliveryKey(releaseKey ?? "") === deliveryKey,
+    ),
+  ];
+}
+
+export const saveSentAlert = internalMutation({
+  args: { receiptId: v.id("notifications"), messageId: v.optional(v.number()) },
+  handler: async (ctx, args) => {
+    await ctx.db.patch(args.receiptId, { alertSent: true, telegramMessageId: args.messageId });
   },
 });
 

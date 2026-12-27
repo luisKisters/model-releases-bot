@@ -11,6 +11,9 @@ export type TelegramResult = {
   messageId?: number;
 };
 
+/** An alert that Telegram accepted. The ID is missing if the answer was cut off. */
+export type SentAlert = { messageId?: number };
+
 export type TelegramMessageOptions = {
   parseMode?: "HTML" | "MarkdownV2";
   replyToMessageId?: number;
@@ -93,6 +96,8 @@ export async function sendTelegramMessage(
       result?: { message_id?: number };
     } | null;
 
+    // Telegram answers 200 only for a message it accepted. So this is a success
+    // too if the body with the message ID was cut off.
     const ok = response.ok && payload?.ok !== false;
     if (ok) {
       return { ok: true, status: response.status, messageId: payload?.result?.message_id };
@@ -152,11 +157,11 @@ export async function sendReleasePair(
   message1: string,
   message2: string,
   fetchImpl: typeof fetch = fetch,
-  alertMessageId?: number,
+  progress: { sentAlert?: SentAlert; onAlertSent?: (alert: SentAlert) => Promise<unknown> } = {},
 ): Promise<ReleasePairResult> {
   // On a retry the alert can already be in the chat. Then only the reply is sent.
-  let result1: TelegramResult = alertMessageId !== undefined
-    ? { ok: true, status: 200, messageId: alertMessageId }
+  let result1: TelegramResult = progress.sentAlert
+    ? { ok: true, status: 200, messageId: progress.sentAlert.messageId }
     : await sendTelegramMessage(message1, fetchImpl, { parseMode: "HTML" });
   let message1PlainTextFallback = false;
   if (!result1.ok && result1.status === 400) {
@@ -173,6 +178,8 @@ export async function sendReleasePair(
       message2PlainTextFallback: false,
     };
   }
+
+  if (!progress.sentAlert) await progress.onAlertSent?.({ messageId: result1.messageId });
 
   let result2 = await sendTelegramMessage(message2, fetchImpl, {
     parseMode: "HTML",

@@ -73,6 +73,8 @@ export default defineSchema({
     status: v.string(),
     createdAt: v.number(),
     error: v.optional(v.string()),
+    // The alert is in the chat, also if its message ID is unknown.
+    alertSent: v.optional(v.boolean()),
     telegramMessageId: v.optional(v.number()),
     telegramReplyMessageId: v.optional(v.number()),
   })
@@ -151,6 +153,7 @@ export default defineSchema({
   })
     .index("by_canonical_url", ["canonicalArticleUrl"])
     .index("by_resolved_url", ["resolvedUrl"])
+    .index("by_classification_status", ["classificationStatus"])
     .index("by_classification_status_and_next_attempt", [
       "classificationStatus",
       "classificationNextAttemptAt",

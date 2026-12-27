@@ -25,7 +25,7 @@ export async function fetchArticle(
     article,
     // The two can differ, because labs reuse old page metadata. Take the later
     // one: a wrong old date would drop a new release as stale.
-    publishedAt: [toIsoDate(article.publishedAt), findDateInText((article.body ?? "").slice(0, 300))]
+    publishedAt: [toIsoDate(article.publishedAt), findDateInText(article.bodyStart ?? "")]
       .filter((date) => date !== undefined)
       .sort()
       .at(-1),

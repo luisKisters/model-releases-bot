@@ -81,7 +81,7 @@ function parseRssAtom(source: SourceConfig, raw: string): ParsedSignal[] {
     return signalFromParts(source, title, link, summary ? stripTags(summary) : undefined, publishedAt);
   });
 
-  return newestFirst(signals).slice(0, MAX_ITEMS);
+  return newestItems(signals);
 }
 
 // The qwen.ai blog is rendered in the browser, so its HTML holds no articles.
@@ -101,14 +101,18 @@ function parseQwenBlogApi(source: SourceConfig, raw: string): ParsedSignal[] {
     );
   });
 
-  return newestFirst(signals).slice(0, MAX_ITEMS);
+  return newestItems(signals);
 }
 
-/** Undated items keep their position ahead of dated ones, so a cap cannot drop them. */
-function newestFirst(signals: ParsedSignal[]): ParsedSignal[] {
-  return [...signals].sort((left, right) =>
-    (right.publishedAt ?? "9999").localeCompare(left.publishedAt ?? "9999"),
-  );
+/** The newest dated items and the first undated ones. Neither kind can push out the other. */
+function newestItems(signals: ParsedSignal[]): ParsedSignal[] {
+  const undated = signals.filter((signal) => !signal.publishedAt);
+  const dated = signals
+    .filter((signal) => signal.publishedAt)
+    .sort((left, right) => right.publishedAt!.localeCompare(left.publishedAt!));
+  const undatedLimit = Math.max(MAX_ITEMS / 2, MAX_ITEMS - dated.length);
+  const kept = undated.slice(0, undatedLimit);
+  return [...dated.slice(0, MAX_ITEMS - kept.length), ...kept];
 }
 
 function parseHuggingFace(source: SourceConfig, raw: string): ParsedSignal[] {

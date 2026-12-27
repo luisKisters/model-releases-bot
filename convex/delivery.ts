@@ -192,7 +192,13 @@ export const processApprovedReleaseDeliveries = internalAction({
       releaseNote.telegramMessage,
       releaseNote.telegramReplyMessage,
       fetch,
-      claim.alertMessageId,
+      {
+        sentAlert: claim.sentAlert,
+        // Saved before the reply, so that a run that dies in between does not
+        // send the alert again.
+        onAlertSent: ({ messageId }) =>
+          ctx.runMutation(internal.releases.saveSentAlert, { receiptId: claim.receiptId, messageId }),
+      },
     );
     await ctx.runMutation(internal.releases.finishCandidateDelivery, {
       id: candidate._id,

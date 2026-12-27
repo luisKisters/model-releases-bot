@@ -101,6 +101,7 @@ export function extractArticleFromHtml(html: string, baseUrl: string): Extracted
     publishedAt,
     updatedAt,
     body,
+    bodyStart: bodySection ? firstLines(bodySection) : undefined,
     headings,
     outboundLinks,
     images,
@@ -196,6 +197,16 @@ function extractBodySection(html: string): string | null {
   if (page && stripTags(page).length >= MIN_ARTICLE_TEXT_LENGTH) return page;
 
   return candidates[0] ?? null;
+}
+
+function firstLines(html: string): string {
+  return html
+    .replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, " ")
+    .split(/<br\b[^>]*>|<\/?(?:p|div|h[1-6]|li|section|header)\b[^>]*>/i)
+    .map(stripTags)
+    .filter(Boolean)
+    .join("\n")
+    .slice(0, 300);
 }
 
 function extractHeadings(html: string): string[] {

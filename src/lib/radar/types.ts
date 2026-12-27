@@ -150,6 +150,8 @@ export type ExtractedArticle = {
   publishedAt: string | null;
   updatedAt: string | null;
   body: string | null;
+  /** The start of the body with its line breaks, to find a date line. */
+  bodyStart?: string;
   headings: string[];
   outboundLinks: string[];
   images: ImageAsset[];

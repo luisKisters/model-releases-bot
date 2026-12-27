@@ -10,7 +10,8 @@ const DATE_IN_TEXT = new RegExp(
 );
 // Words that put a date inside a sentence, as in "building on our December 1,
 // 2026 release". Such a date is not the date of the article.
-const PROSE_BEFORE_DATE = /(?:^|\s)(?:[a-z][a-z'’]*|On|In|Since|From|After|Before|Until|Our|The|This)\s+$/;
+// A line break ends the sentence, so a date line below a heading is one.
+const PROSE_BEFORE_DATE = /(?:^|\s)(?:[a-z][a-z'’]*|On|In|Since|From|After|Before|Until|Our|The|This)[^\S\n]+$/;
 const DATE_LABEL = /\b(?:published|posted|updated|read)(?:\s+on)?:?\s+$/i;
 
 export function toIsoDate(value: string | null | undefined): string | undefined {

@@ -144,6 +144,18 @@ describe("parseSourceContent", () => {
     ]);
   });
 
+  it("a backlog of undated feed entries does not hide a new release", () => {
+    const item = (name: string, date = "") => `<item><title>${name}</title><link>https://openai.com/index/${name}</link>${date}</item>`;
+    const backlog = Array.from({ length: 60 }, (_, index) => item(`undated-${index}`)).join("");
+    const titles = parseSourceContent(
+      baseSource,
+      `<rss>${item("gpt-7", "<pubDate>Sun, 27 Dec 2026 00:00:00 GMT</pubDate>")}${backlog}</rss>`,
+    ).map((signal) => signal.title);
+
+    expect(titles).toContain("gpt-7");
+    expect(titles).toHaveLength(60);
+  });
+
   it("reads the Qwen blog endpoint, newest first", () => {
     const article = (title: string, path: string, date: string) => ({ title, path, extra: { date } });
     const signals = parseSourceContent(

@@ -14,6 +14,12 @@ export function buildReleaseDeliveryKey(
   return `${normalizedProvider}:${models.length > 0 ? models.join("|") : normalizePart(title)}`;
 }
 
+/** The present form of a key. Older ones could contain the same model twice. */
+export function canonicalDeliveryKey(key: string): string {
+  const [provider, ...models] = key.split(/[:|]/);
+  return models.length > 0 ? `${provider}:${[...new Set(models)].sort().join("|")}` : key;
+}
+
 function normalizePart(value: string): string {
   return value
     .toLowerCase()

@@ -671,7 +671,7 @@ function entryMatchesModelNames(
   return modelNames.some((name) => {
     const nameLower = comparableName(name);
     if (!nameLower) return false;
-    if (baseLower === nameLower) return true;
+    if (baseLower.replaceAll(" ", "") === nameLower.replaceAll(" ", "")) return true;
     if (allBaseNames.has(nameLower)) return false;
     if (!baseLower.startsWith(`${nameLower} `)) return false;
     return VARIANT_QUALIFIERS.has(baseLower.slice(nameLower.length + 1));

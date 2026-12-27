@@ -332,6 +332,30 @@ describe("release candidate persistence", () => {
     expect(duplicate!.deliveryStatus).toBe("duplicate");
   });
 
+  test("a release that was sent under a former key is not sent again", async () => {
+    const t = convexTest(schema, modules);
+    const { id } = await t.mutation(internal.releases.createOrSkipCandidate, {
+      canonicalArticleUrl: "https://openai.com/index/gpt-5-api", lab: "OpenAI", provider: "OpenAI",
+      sourceId: "openai-news-rss", sourceUrl: "https://openai.com/news/rss.xml", title: "GPT-5 in the API",
+      modelNames: ["GPT-5"], gateResult: { shouldSend: true, reasons: ["approved"] }, baseline: false,
+      deliveryKey: "openai:gpt-5", now: 1000,
+    });
+    const claim = () => t.mutation(internal.releases.claimCandidateDelivery, { id, deliveryKey: "openai:gpt-5", now: 2000 });
+    const receipt = { channel: "telegram", status: "sent", createdAt: 500 };
+    await t.run(async (ctx) => {
+      await ctx.db.insert("notifications", { ...receipt, releaseKey: "openai:gpt-5|gpt-5" });
+    });
+    expect(await claim()).toEqual({ claimed: false, reason: "duplicate" });
+
+    // A family of several models is another release.
+    await t.run(async (ctx) => {
+      for (const row of await ctx.db.query("notifications").take(5)) await ctx.db.delete(row._id);
+      await ctx.db.insert("notifications", { ...receipt, releaseKey: "openai:gpt-5|gpt-5-mini" });
+      await ctx.db.patch(id, { deliveryStatus: "pending" });
+    });
+    expect(await claim()).toMatchObject({ claimed: true });
+  });
+
   test("failed delivery becomes due again after exponential backoff", async () => {
     const t = convexTest(schema, modules);
     const candidate = await t.mutation(internal.releases.createOrSkipCandidate, {
@@ -371,13 +395,14 @@ describe("release candidate persistence", () => {
     })).toHaveLength(1);
   });
 
-  test("a delivery that was cut off is taken over, and an alert that arrived is not sent twice", async () => {
+  test.each([7, undefined])("a delivery that was cut off does not repeat an alert that arrived (ID %s)", async (messageId) => {
     const t = convexTest(schema, modules);
-    const { id } = await t.mutation(internal.releases.createOrSkipCandidate, {
+    const candidate = {
       canonicalArticleUrl: "https://qwen.ai/blog/qwen-next", lab: "Qwen", provider: "Qwen", sourceId: "qwen-blog",
       sourceUrl: "https://qwen.ai/blog", title: "Qwen Next", modelNames: ["Qwen Next"],
       gateResult: { shouldSend: true, reasons: ["approved"] }, baseline: false, deliveryKey: "k", now: 1000,
-    });
+    };
+    const { id } = await t.mutation(internal.releases.createOrSkipCandidate, candidate);
     const claim = (now: number) => t.mutation(internal.releases.claimCandidateDelivery, { id, deliveryKey: "k", now });
     const due = async (now: number) =>
       (await t.query(internal.releases.getPendingApprovedDeliveries, { now, limit: 10 })).length;
@@ -388,13 +413,20 @@ describe("release candidate persistence", () => {
     const later = 2000 + 15 * 60_000;
     expect(await due(later)).toBe(1);
 
-    // The second run sends the alert, but its reply fails.
+    // The second run dies after the alert. Its message ID can be unknown.
     const second = await claim(later);
     if (!second.claimed) throw new Error("Expected the delivery to be taken over");
-    await t.mutation(internal.releases.finishCandidateDelivery, {
-      id, receiptId: second.receiptId, status: "failed", telegramMessageId: 7, now: later,
+    await t.mutation(internal.releases.saveSentAlert, { receiptId: second.receiptId, messageId });
+    const third = await claim(later + 60 * 60_000);
+    expect(third).toMatchObject({ claimed: true, sentAlert: messageId === undefined ? {} : { messageId } });
+
+    // Another article about the same release must not repeat the alert either.
+    const other = await t.mutation(internal.releases.createOrSkipCandidate, {
+      ...candidate, canonicalArticleUrl: "https://qwen.ai/blog/qwen-next-2", now: 1001,
     });
-    expect(await claim(later + 60 * 60_000)).toMatchObject({ claimed: true, alertMessageId: 7 });
+    expect(await t.mutation(internal.releases.claimCandidateDelivery, {
+      id: other.id, deliveryKey: "k", now: later + 60 * 60_000,
+    })).toEqual({ claimed: false, reason: "duplicate" });
   });
 
   test("marks a retrospectively identified false positive as rejected", async () => {
