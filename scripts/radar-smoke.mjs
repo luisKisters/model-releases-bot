@@ -1,6 +1,6 @@
 import { loadLocalEnv } from "./shared-env.mjs";
-import { evaluateArticleGate } from "../src/lib/radar/articleGate.ts";
-import { extractArticleFromHtml } from "../src/lib/radar/browserTools.ts";
+import { evaluateClassifierEligibility } from "../src/lib/radar/articleGate.ts";
+import { fetchArticle } from "../src/lib/radar/articleFetch.ts";
 import { extractSystemCards } from "../src/lib/radar/systemCards.ts";
 import { aggregateBenchmarkEvidence, fetchAALeaderboard } from "../src/lib/radar/benchmarks.ts";
 import { runAgentOrchestration, extractLabFromUrl } from "../src/lib/radar/agents.ts";
@@ -13,10 +13,9 @@ import {
   telegramConfigured,
 } from "../src/lib/radar/telegram.ts";
 import { createLlmRouter, CostTracker, CostCapExceededError } from "../src/lib/radar/llm.ts";
-import { extractModelNames } from "../src/lib/radar/text.ts";
+import { withModelAliases } from "../src/lib/radar/text.ts";
 import { sourceRegistry } from "../src/lib/radar/sources.ts";
 import { pollSource } from "../src/lib/radar/poller.ts";
-import { fetchUrl } from "../src/lib/radar/fetching.ts";
 // Legacy replay imports (backward compat for --release-ids)
 import {
   buildVerifiedReleaseNote,
@@ -235,37 +234,19 @@ async function runReleasePipeline(url, { dryRun, sendTg, maxCostUsd, requireBrow
   const tracker = new CostTracker(maxCostUsd);
 
   try {
-    // --- Fetch raw HTML (needed for system card link detection + article body) ---
+    // --- Fetch and extract the article (raw HTML is needed for system card links) ---
     let rawHtml = "";
     let fetchedContent;
-    try {
-      fetchedContent = await fetchUrl(url, { timeoutMs: 30_000, maxRetries: 2 });
-      rawHtml = fetchedContent.body ?? "";
-    } catch (err) {
-      return {
-        ok: false,
-        status: "failed",
-        reason: "article_fetch_failed",
-        releaseUrl: url,
-        dryRun,
-        secretStatus,
-        estimatedCostUsd: tracker.totalCostUsd,
-        detail: err instanceof Error ? err.message : String(err),
-      };
-    }
-
-    // --- Article extraction ---
     let article;
     try {
-      article = extractArticleFromHtml(rawHtml, fetchedContent.finalUrl ?? url);
-      article.finalUrl = fetchedContent.finalUrl ?? url;
-      article.reducedConfidence = true;
+      ({ fetched: fetchedContent, article } = await fetchArticle(url, { timeoutMs: 30_000, maxRetries: 2 }));
+      rawHtml = fetchedContent.body ?? "";
       article.missingBrowserReason = "no_browser_configured";
     } catch (err) {
       return {
         ok: false,
         status: "failed",
-        reason: "article_extraction_failed",
+        reason: "article_fetch_failed",
         releaseUrl: url,
         dryRun,
         secretStatus,
@@ -289,19 +270,18 @@ async function runReleasePipeline(url, { dryRun, sendTg, maxCostUsd, requireBrow
     }
 
     // --- Article gate (using human-visible article metadata) ---
-    const gateResult = evaluateArticleGate({
+    const gateResult = evaluateClassifierEligibility({
       provider: detectedProvider,
       title: article.title ?? "",
-      url: article.canonicalUrl ?? article.finalUrl ?? url,
+      url: fetchedContent.finalUrl ?? url,
       summary: article.body?.slice(0, 2_000),
     });
-    if (!gateResult.shouldSend) {
+    if (!gateResult.eligible) {
       return {
         ok: false,
         status: "gate_rejected",
         reason: "article_gate_rejected",
         gateReason: gateResult.reason,
-        gateChecks: gateResult.checks,
         releaseUrl: url,
         dryRun,
         secretStatus,
@@ -352,7 +332,7 @@ async function runReleasePipeline(url, { dryRun, sendTg, maxCostUsd, requireBrow
     // evidence gathering (system card extraction, benchmark aggregation, AA
     // leaderboard fetch), so non-releases never pay for that work. ---
     const classifierOutput = await runReleaseClassifier(
-      { title: article.title, articleText: article.body ?? "" },
+      { lab: gateResult.lab, title: article.title, articleText: article.body ?? "" },
       router,
       tracker,
     );
@@ -388,7 +368,10 @@ async function runReleasePipeline(url, { dryRun, sendTg, maxCostUsd, requireBrow
       }
 
       // --- Benchmark evidence ---
-      const modelNames = extractModelNames(`${article.title ?? ""} ${article.body ?? ""}`);
+      const modelNames = withModelAliases(
+        classifierOutput.model_names,
+        `${article.title ?? ""} ${article.body ?? ""}`,
+      );
       try {
         benchmarkEvidence = await aggregateBenchmarkEvidence(
           gateResult.lab ?? "Unknown",
@@ -400,6 +383,7 @@ async function runReleasePipeline(url, { dryRun, sendTg, maxCostUsd, requireBrow
             apiKey: process.env.ARTIFICIAL_ANALYSIS_API_KEY,
             timeoutMs: 15_000,
             requireArtificialAnalysis,
+            modelNamesApproved: true,
           },
         );
       } catch (err) {
@@ -624,7 +608,7 @@ async function runLabsPipeline(labSlugs, { dryRun, sendTg, maxCostUsd, limitPerL
     const gatedCandidates = [];
 
     // Discover candidates from each source. Discovery blog/index sources can still
-    // produce alertable articles after the article gate approves the individual URL.
+    // produce alertable articles after the classifier approves the individual article.
     for (const source of labSources) {
       try {
         const pollResult = await pollSource({
@@ -637,14 +621,14 @@ async function runLabsPipeline(labSlugs, { dryRun, sendTg, maxCostUsd, limitPerL
         if (pollResult.ok && pollResult.parsedSignals) {
           for (const signal of pollResult.parsedSignals) {
             if (!signal.url || seenUrls.has(signal.url)) continue;
-            const gate = evaluateArticleGate({
+            const gate = evaluateClassifierEligibility({
               provider: source.provider,
               title: signal.title,
               url: signal.url,
               summary: signal.summary,
               source,
             });
-            if (!gate.shouldSend) continue;
+            if (!gate.eligible) continue;
             seenUrls.add(signal.url);
             gatedCandidates.push({
               candidateUrl: signal.url,

@@ -33,6 +33,8 @@ type LabRule = {
   additionalReleaseText?: RegExp;
   rejectedHosts?: string[];
   rejectedPath?: RegExp;
+  /** The lab is only monitored for one model family, so other posts are out of scope. */
+  singleFamily?: boolean;
 };
 
 const LAB_RULES: LabRule[] = [
@@ -77,7 +79,7 @@ const LAB_RULES: LabRule[] = [
   {
     lab: "xAI",
     providers: ["xAI"],
-    hosts: ["x.ai"],
+    hosts: ["x.ai", "spacexsi.com"],
     rejectedText: /\b(powerpoint|word|plugin marketplace|agent dashboard|interactive brokers|databricks|warp|bedrock|voices|add-?in|openclaw|opencode|kilo code|vapi|gopuff|etoro|skills?|composer|voice agent builder|use grok in|powering)\b/i,
   },
   {
@@ -89,7 +91,7 @@ const LAB_RULES: LabRule[] = [
   {
     lab: "Kimi",
     providers: ["Kimi", "Moonshot AI", "Moonshot"],
-    hosts: ["kimi.com", "www.kimi.com", "platform.kimi.ai", "moonshot.ai", "www.moonshot.ai"],
+    hosts: ["kimi.com", "www.kimi.com", "kimi.ai", "platform.kimi.ai", "moonshot.ai", "www.moonshot.ai"],
     requiredText: /kimi|moonshot/i,
     rejectedText: /\b(feature release log|setup guides?|coding with|vendor[-\s]?verifier|playground|ama recap|code cli|cheat sheet|how to install|how to use)\b/i,
   },
@@ -116,6 +118,7 @@ const LAB_RULES: LabRule[] = [
     providers: ["NVIDIA Nemotron", "NVIDIA"],
     hosts: ["research.nvidia.com", "developer.nvidia.com"],
     requiredText: /nemotron/i,
+    singleFamily: true,
     rejectedText: /\b(how to|automate|creating|building|evaluate|harness profile|langchain|documentation|alarm management)\b/i,
   },
   {
@@ -139,7 +142,7 @@ const LAB_RULES: LabRule[] = [
 ];
 
 const RELEASE_ACTION_TEXT =
-  /\b(announc(?:e|ed|ing|es)|introduc(?:e|ed|ing|es)|launch(?:ed|ing|es)?|release(?:d|s|ing| notes?)?|ship(?:ped|s|ping)?|unveil(?:ed|s|ing)?|now available|generally available)\b/i;
+  /\b(announc(?:e|ed|ing|es)|introduc(?:e|ed|ing|es)|launch(?:ed|ing|es)?|releas(?:e|ed|es|ing|e notes?)|ship(?:ped|s|ping)?|unveil(?:ed|s|ing)?|now available|generally available)\b/i;
 
 const MODEL_SUBJECT_TEXT =
   /\b(model|models|llm|large language model|foundation model|reasoning model|coding model|multimodal model|language model|vision model|speech model|audio model|image model|video model|open[-\s]?weight|open[-\s]?source|inference model)\b|gpt[-\s]?\d|o\d|claude|gemini|llama|mistral|mixtral|deepseek|grok|qwen|kimi|moonshot|glm|z\.?ai|minimax|mimo|nemotron|nova|aura|scribe|universal|conformer|eleven\s*v/i;
@@ -176,6 +179,9 @@ const EXISTING_MODEL_BENCHMARK_TEXT =
 const GENERIC_SOURCE_PATH =
   /^\/?$|^\/news\/?$|^\/blog\/?$|\/rss\.xml$|\/index\.xml$|\/feed(?:\/|\.xml)?$|^\/models\/?$|^\/docs\/models\/?$|^\/changelog\/?$|^\/release-notes\/?$|^\/docs\/?$|^\/collection\/?$/i;
 
+// Pages on an official domain that can never announce a release.
+const NON_RELEASE_PATH = /\/(?:customer-stories|customers|case-studies|events|webinars|careers|legal|policies)(?:\/|$)/i;
+
 const FALSE_CHECKS: ArticleGateChecks = {
   selected_lab: false,
   official_domain: false,
@@ -195,6 +201,55 @@ export function identifyProviderForUrl(url: string): string | null {
   );
 
   return rule?.providers[0] ?? null;
+}
+
+export function isOfficialUrlForProvider(provider: string, url: string): boolean {
+  const rule = LAB_RULES.find((entry) => entry.providers.includes(provider));
+  const parsedUrl = parseUrl(url);
+  return Boolean(
+    rule &&
+    parsedUrl &&
+    !rule.rejectedHosts?.some((host) => hostMatches(parsedUrl.hostname, host)) &&
+    rule.hosts.some((host) => hostMatches(parsedUrl.hostname, host)),
+  );
+}
+
+export type ClassifierEligibility = { eligible: boolean; reason: string; lab?: string };
+
+/**
+ * Decides whether an article is worth a classifier call. It checks only facts
+ * that the URL proves: selected lab, official domain, dedicated article page.
+ *
+ * It does not judge the wording. evaluateArticleGate() does that with fixed
+ * model names and phrases, so it rejects real releases of families it does not
+ * know (Voxtral, Muse, Lyria) and articles that mention words such as
+ * "workflow". On the live path the release classifier makes that decision.
+ */
+export function evaluateClassifierEligibility(candidate: ArticleGateCandidate): ClassifierEligibility {
+  const provider = candidate.source?.provider ?? candidate.provider;
+  const rule = LAB_RULES.find((entry) => entry.providers.includes(provider));
+  if (!rule) return { eligible: false, reason: "unselected_lab" };
+
+  const parsedUrl = parseUrl(candidate.url ?? "");
+  if (!parsedUrl) return { eligible: false, reason: "invalid_article_url", lab: rule.lab };
+  if (!isOfficialUrlForProvider(provider, parsedUrl.href)) {
+    return { eligible: false, reason: "not_official_domain", lab: rule.lab };
+  }
+  if (!isDedicatedArticleUrl(rule, parsedUrl) || NON_RELEASE_PATH.test(parsedUrl.pathname)) {
+    return { eligible: false, reason: "not_dedicated_article", lab: rule.lab };
+  }
+  if (rule.singleFamily && !rule.requiredText?.test(`${candidate.title} ${candidate.summary ?? ""}`)) {
+    return { eligible: false, reason: "lab_specific_requirement_failed", lab: rule.lab };
+  }
+
+  return { eligible: true, reason: "official_dedicated_article", lab: rule.lab };
+}
+
+function isDedicatedArticleUrl(rule: LabRule, url: URL): boolean {
+  if (rule.rejectedPath?.test(url.pathname)) return false;
+  // qwen.ai serves every article at /blog?id=<slug>.
+  if (rule.lab === "Qwen" && url.pathname === "/blog" && url.searchParams.get("id")) return true;
+  return !GENERIC_SOURCE_PATH.test(url.pathname);
 }
 
 export function evaluateArticleGate(candidate: ArticleGateCandidate): ArticleGateDecision {
@@ -233,7 +288,7 @@ export function evaluateArticleGate(candidate: ArticleGateCandidate): ArticleGat
 
   checks.official_domain = true;
 
-  if (GENERIC_SOURCE_PATH.test(parsedUrl.pathname) || rule.rejectedPath?.test(parsedUrl.pathname)) {
+  if (!isDedicatedArticleUrl(rule, parsedUrl)) {
     return { shouldSend: false, reason: "not_dedicated_article", lab: rule.lab, checks };
   }
 

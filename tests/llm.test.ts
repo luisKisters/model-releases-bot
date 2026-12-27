@@ -119,6 +119,16 @@ describe("createLlmRouter – DeepSeek routing", () => {
     expect(body.model).toBe(DEFAULT_DEEPSEEK_MODEL);
   });
 
+  it("does not default to a retired DeepSeek model and turns thinking mode off", async () => {
+    expect(["deepseek-chat", "deepseek-reasoner"]).not.toContain(DEFAULT_DEEPSEEK_MODEL);
+
+    const fetchImpl = vi.fn().mockResolvedValue(makeOpenAIResponse("ok"));
+    const router = createLlmRouter({ deepseekApiKey: "ds-key-longerthan8", fetchImpl });
+    await router.complete("release_classifier", SAMPLE_MESSAGES);
+    const [, init] = fetchImpl.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(init.body as string).thinking).toEqual({ type: "disabled" });
+  });
+
   it("uses custom deepseekModel when provided", async () => {
     const fetchImpl = vi.fn().mockResolvedValue(makeOpenAIResponse("ok"));
     const router = createLlmRouter({
@@ -385,25 +395,25 @@ describe("createLlmRouter – offline mode", () => {
 describe("computeEstimatedCostUsd", () => {
   it("computes input cost with DeepSeek pricing", () => {
     const cost = computeEstimatedCostUsd(1_000_000, 0, 0, DEEPSEEK_PRICING);
-    expect(cost).toBeCloseTo(0.27, 6);
+    expect(cost).toBeCloseTo(DEEPSEEK_PRICING.inputPerMillion, 6);
   });
 
   it("computes output cost with DeepSeek pricing", () => {
     const cost = computeEstimatedCostUsd(0, 1_000_000, 0, DEEPSEEK_PRICING);
-    expect(cost).toBeCloseTo(1.10, 6);
+    expect(cost).toBeCloseTo(DEEPSEEK_PRICING.outputPerMillion, 6);
   });
 
   it("applies cache-hit discount: 1M cache-hit tokens costs less than 1M regular input", () => {
     const cacheHitCost = computeEstimatedCostUsd(1_000_000, 0, 1_000_000, DEEPSEEK_PRICING);
     const regularCost = computeEstimatedCostUsd(1_000_000, 0, 0, DEEPSEEK_PRICING);
     expect(cacheHitCost).toBeLessThan(regularCost);
-    expect(cacheHitCost).toBeCloseTo(0.07, 6); // $0.07/M cache-hit
+    expect(cacheHitCost).toBeCloseTo(DEEPSEEK_PRICING.cacheHitInputPerMillion!, 6); // $0.07/M cache-hit
   });
 
   it("splits cache-hit and cache-miss correctly", () => {
     // 500k cache hits, 500k cache misses
     const cost = computeEstimatedCostUsd(1_000_000, 0, 500_000, DEEPSEEK_PRICING);
-    const expected = (500_000 / 1_000_000) * 0.07 + (500_000 / 1_000_000) * 0.27;
+    const expected = 0.5 * DEEPSEEK_PRICING.cacheHitInputPerMillion! + 0.5 * DEEPSEEK_PRICING.inputPerMillion;
     expect(cost).toBeCloseTo(expected, 9);
   });
 

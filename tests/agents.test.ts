@@ -719,6 +719,20 @@ describe("runResearcher", () => {
     expect(output.references.some((r) => r.kind === "system_card")).toBe(true);
   });
 
+  it("keeps the names that the classifier approved, not a model from a comparison", async () => {
+    const output = await runResearcher({
+      articleUrl: "https://ai.meta.com/blog/muse-spark-1-1/",
+      article: makeArticle({
+        finalUrl: "https://ai.meta.com/blog/muse-spark-1-1/",
+        body: "Today we release Muse Spark 1.1. It is faster than Llama-4.",
+      }),
+      systemCardResult: makeSystemCardResult(),
+      benchmarkEvidence: makeBenchmarkEvidence({ modelNames: ["Llama-4"] }),
+      approvedModelNames: ["Muse Spark 1.1"],
+    });
+    expect(output.modelNames).toEqual(["Muse Spark 1.1"]);
+  });
+
   it("falls back to article text extraction when benchmark evidence has no model names", async () => {
     const input: ResearcherInput = {
       articleUrl: "https://api-docs.deepseek.com/news/news260424",

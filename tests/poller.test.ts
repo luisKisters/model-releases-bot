@@ -60,4 +60,11 @@ describe("pollSource", () => {
       expect(result.error).toContain("Server Error");
     }
   });
+
+  it("reports a page without articles as a failure instead of a quiet success", async () => {
+    const fetchImpl = vi.fn(async () => new Response("<html><body>App shell</body></html>", { status: 200 }));
+    const result = await pollSource({ ...source, parser: "html" }, fetchImpl as unknown as typeof fetch);
+
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining("No articles found") });
+  });
 });

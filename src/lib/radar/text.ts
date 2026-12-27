@@ -26,7 +26,12 @@ export function decodeEntities(value: string): string {
       .replaceAll("&#39;", "'")
       .replaceAll("&rsquo;", "'")
       .replaceAll("&lsquo;", "'")
-      .replaceAll("&apos;", "'");
+      .replaceAll("&apos;", "'")
+      .replaceAll("&nbsp;", " ")
+      .replace(/&#(?:x([0-9a-f]{1,6})|(\d{1,7}));/gi, (entity, hex?: string, dec?: string) => {
+        const codePoint = hex ? Number.parseInt(hex, 16) : Number(dec);
+        return codePoint > 0 && codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : entity;
+      });
 
     if (next === decoded) break;
     decoded = next;
@@ -38,6 +43,9 @@ export function decodeEntities(value: string): string {
 export function stripTags(value: string): string {
   return decodeEntities(
     value
+      // Unwrap CDATA first. The generic tag pattern below would otherwise
+      // delete the whole section, including the title or summary inside it.
+      .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
       .replace(/<script[\s\S]*?<\/script>/gi, " ")
       .replace(/<style[\s\S]*?<\/style>/gi, " ")
       .replace(/<[^>]+>/g, " ")
@@ -65,6 +73,18 @@ export function extractModelNames(value: string): string[] {
       return true;
     })
     .slice(0, 12);
+}
+
+/**
+ * Adds other spellings of the approved models from the text, such as the API
+ * name "claude-opus-5". Models that the text only compares against are left out.
+ */
+export function withModelAliases(approvedNames: string[], text: string): string[] {
+  const identity = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const approved = new Set(approvedNames.map(identity));
+  return [
+    ...new Set([...approvedNames, ...extractModelNames(text).filter((name) => approved.has(identity(name)))]),
+  ];
 }
 
 const LAB_MODEL_FILTERS: Record<string, RegExp> = {

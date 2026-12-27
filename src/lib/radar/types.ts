@@ -4,7 +4,8 @@ export type SourceParser =
   | "html"
   | "sitemap"
   | "huggingfaceOrg"
-  | "jsonCatalog";
+  | "jsonCatalog"
+  | "qwenBlogApi";
 
 export type SignalConfidence =
   | "official"
@@ -67,6 +68,8 @@ export type ParsedSignal = {
   url?: string;
   summary?: string;
   modelNames: string[];
+  /** ISO date from the feed or listing. Absent when the source shows no date. */
+  publishedAt?: string;
   fingerprint: string;
   confidence: SignalConfidence;
   signalType: SignalType;
