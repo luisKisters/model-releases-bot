@@ -117,6 +117,25 @@ describe("release discovery", () => {
     });
   });
 
+  test.each([
+    ["an outage of 6 days", 6, true],
+    ["a pause of 6 weeks", 42, false],
+  ])("a release that was 6 days old when found, after %s", async (_name, days, kept) => {
+    const t = convexTest(schema, modules);
+    const feed: Feed = { items: [oldPost] };
+    let online = false;
+    stubNetwork(feed, () => (online ? approve() : new Response("no credit", { status: 402 })));
+    await pollMistral(t);
+    feed.items.unshift({ ...newPost, date: "Mon, 21 Dec 2026 12:00:00 GMT" });
+    await pollMistral(t);
+
+    online = true;
+    vi.setSystemTime(Date.now() + days * DAY_MS);
+    await t.action(internal.polling.classifyPendingArticles, {});
+    const row = (await candidates(t)).find((candidate) => candidate.canonicalArticleUrl === ARTICLE_URL);
+    expect(row).toMatchObject({ classificationStatus: "done", gateResult: { shouldSend: kept } });
+  });
+
   test("after a long pause it skips old posts and still reports recent ones", async () => {
     const t = convexTest(schema, modules);
     const feed: Feed = { items: [{ ...oldPost, date: "Sat, 01 Aug 2026 00:00:00 GMT" }] };

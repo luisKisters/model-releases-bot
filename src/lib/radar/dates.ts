@@ -38,6 +38,13 @@ export function findDateInText(value: string): string | undefined {
   return toIsoDate(`${match[4]!.replace(".", "")} UTC`);
 }
 
-export function isStaleRelease(publishedAt: string | undefined, now: number): boolean {
-  return publishedAt !== undefined && now - Date.parse(publishedAt) > MAX_RELEASE_AGE_DAYS * DAY_MS;
+/**
+ * An article that was found in time stays current while it waits, for example
+ * during a provider outage. This grace time is limited to 7 days, so a longer
+ * pause of the bot does not send old news.
+ */
+export function isStaleRelease(publishedAt: string | undefined, now: number, foundAt = now): boolean {
+  const maxAgeMs = MAX_RELEASE_AGE_DAYS * DAY_MS;
+  const checkedAt = Math.max(foundAt, now - maxAgeMs);
+  return publishedAt !== undefined && checkedAt - Date.parse(publishedAt) > maxAgeMs;
 }

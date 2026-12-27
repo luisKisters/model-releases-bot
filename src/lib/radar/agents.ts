@@ -15,6 +15,7 @@ import type { LlmRouter } from "./llm";
 import { completeWithBudget, CostTracker } from "./llm";
 import { extractModelNames, filterModelNamesForLab } from "./text";
 import { identifyProviderForUrl } from "./articleGate";
+import { toIsoDate } from "./dates";
 import { runReleaseClassifier, type ReleaseClassifierOutput } from "./classifier";
 
 // ─── Evidence packet ─────────────────────────────────────────────────────────
@@ -222,7 +223,8 @@ export function getLabEmoji(lab: string): string {
 }
 
 function extractReleaseDateFromArticle(article: ExtractedArticle): string | null {
-  return article.publishedAt ?? article.updatedAt ?? null;
+  const date = article.publishedAt ?? article.updatedAt ?? null;
+  return toIsoDate(date)?.slice(0, 10) ?? date;
 }
 
 function buildReferences(

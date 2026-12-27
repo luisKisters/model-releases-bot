@@ -307,8 +307,8 @@ export const recordDiscoveredArticles = internalMutation({
   },
 });
 
-// With the growing delays below, this is about 7 days. After that the article is
-// too old to send. A shorter limit would lose every release of a longer outage.
+// With the growing delays below, this is about 7 days, the same time for which
+// isStaleRelease keeps a waiting article current. A shorter limit would lose every release of a longer outage.
 const MAX_CLASSIFICATION_ATTEMPTS = 35;
 const CLASSIFICATION_LEASE_MS = 10 * 60_000;
 // Longer than an action can run. After it, a delivery that still says "sending"
@@ -374,7 +374,9 @@ export const finishClassification = internalMutation({
     ).flat();
     const original = samePage.find((other) =>
       other._id !== args.id &&
-      (other.gateResult.shouldSend || other.baseline || isStaleRelease(other.publishedAt, args.now)),
+      (other.gateResult.shouldSend ||
+        other.baseline ||
+        isStaleRelease(other.publishedAt, args.now, other._creationTime)),
     );
     const approved = args.approved && !original;
 

@@ -20,16 +20,15 @@ export async function fetchArticle(
   const article = extractArticleFromHtml(fetched.body, fetched.finalUrl);
   article.finalUrl = fetched.finalUrl;
 
-  return {
-    fetched,
-    article,
-    // The two can differ, because labs reuse old page metadata. Take the later
-    // one: a wrong old date would drop a new release as stale.
-    publishedAt: [toIsoDate(article.publishedAt), findDateInText(article.bodyStart ?? "")]
-      .filter((date) => date !== undefined)
-      .sort()
-      .at(-1),
-  };
+  // The two can differ, because labs reuse old page metadata. Take the later
+  // one: a wrong old date would drop a new release as stale.
+  const publishedAt = [toIsoDate(article.publishedAt), findDateInText(article.bodyStart ?? "")]
+    .filter((date) => date !== undefined)
+    .sort()
+    .at(-1);
+  // The note shows the date of the article, so it must be the same one.
+  if (publishedAt) article.publishedAt = publishedAt;
+  return { fetched, article, publishedAt };
 }
 
 async function fetchArticleHtml(

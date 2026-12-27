@@ -81,12 +81,13 @@ describe("fetchArticle", () => {
   });
 
   it("prefers the visible date when the page metadata is older", async () => {
-    const { publishedAt } = await fetchArticle("https://mistral.ai/news/timestral/", {
+    const { article, publishedAt } = await fetchArticle("https://mistral.ai/news/timestral/", {
       fetchImpl: respondWith(
         `<meta property="article:published_time" content="2026-07-15"><article>October 15, 2026 ${longText}</article>`,
       ),
     });
 
     expect(publishedAt).toBe("2026-10-15T00:00:00.000Z");
+    expect(article.publishedAt).toBe(publishedAt);
   });
 });

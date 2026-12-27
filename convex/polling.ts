@@ -216,7 +216,7 @@ async function classifyArticle(candidate: Doc<"releaseCandidates">) {
       ? canonicalUrl
       : undefined;
 
-  if (isStaleRelease(publishedAt, Date.now())) {
+  if (isStaleRelease(publishedAt, Date.now(), candidate._creationTime)) {
     return {
       approved: false,
       reason: `Article is too old (${publishedAt}).`,

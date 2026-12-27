@@ -41,4 +41,14 @@ describe("isStaleRelease", () => {
   it("drops articles that were published while the bot was paused", () => {
     expect(isStaleRelease("2026-11-16T00:00:00Z", now)).toBe(true);
   });
+
+  it("keeps an article that was found in time and waited for a provider", () => {
+    const foundAt = Date.parse("2026-12-21T00:00:00Z");
+    expect(isStaleRelease("2026-12-15T00:00:00Z", now, foundAt)).toBe(false);
+    expect(isStaleRelease("2026-12-13T00:00:00Z", now, foundAt)).toBe(true);
+  });
+
+  it("drops a waiting article after a long pause", () => {
+    expect(isStaleRelease("2026-11-16T00:00:00Z", now, Date.parse("2026-11-16T00:00:00Z"))).toBe(true);
+  });
 });
