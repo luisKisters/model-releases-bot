@@ -395,7 +395,7 @@ export const finishClassification = internalMutation({
       status: approved ? "pending" : "rejected",
       processedAt: args.now,
       ...(approved
-        ? { deliveryStatus: "pending" as const, deliveryKey: args.deliveryKey }
+        ? { deliveryStatus: "pending" as const, deliveryKey: args.deliveryKey, approvedAt: args.now }
         : {}),
     });
     return { approved };

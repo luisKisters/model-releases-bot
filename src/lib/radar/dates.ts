@@ -40,11 +40,11 @@ export function findDateInText(value: string): string | undefined {
 
 /**
  * An article that was found in time stays current while it waits, for example
- * during a provider outage. This grace time is limited to 7 days, so a longer
- * pause of the bot does not send old news.
+ * during a provider outage. It may wait for 7 days, so a longer pause of the
+ * bot does not send old news.
  */
 export function isStaleRelease(publishedAt: string | undefined, now: number, foundAt = now): boolean {
+  if (publishedAt === undefined) return false;
   const maxAgeMs = MAX_RELEASE_AGE_DAYS * DAY_MS;
-  const checkedAt = Math.max(foundAt, now - maxAgeMs);
-  return publishedAt !== undefined && checkedAt - Date.parse(publishedAt) > maxAgeMs;
+  return now - foundAt > maxAgeMs || foundAt - Date.parse(publishedAt) > maxAgeMs;
 }

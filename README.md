@@ -46,7 +46,7 @@ Kimi K2 is also used through OpenRouter as the final-message writer.
 
 1. **Poll.** Every source is read for links to official articles. A page counts as changed only if its list of articles changed. A source that returns no articles counts as failed, so a broken page or feed is visible on the dashboard and raises the source failure alert after 10 failures.
 2. **Eligibility.** `evaluateClassifierEligibility()` checks facts about the URL only: selected lab, official domain, dedicated page. It does not judge the wording.
-3. **Age.** Articles that are older than 7 days when the bot finds them are skipped. After a pause of more than 3 days, articles without a date are skipped too, so a restart does not send old releases. The first poll after a change of the parsers follows the same rule.
+3. **Age.** Articles that are older than 7 days when the bot finds them are skipped. After a pause of more than 3 days, articles without a date are skipped too, so a restart does not send old releases. The first poll after a change of a parser or source URL follows the same rule. The first poll of a new source only stores its articles and sends nothing.
 4. **Classification.** The AI classifier reads the article and decides if it is a new release. This is a queue in `releaseCandidates`. A fetch or provider error is retried with growing delays for about 7 days. An article that was found in time stays current while it waits, so an outage of up to 7 days delays a release but does not lose it. A longer outage does.
 5. **Delivery.** Approved releases go to the evidence, writer, and verifier pipeline. A failed summary is tried 3 times, about 15 minutes in total. After that, a short alert with the lab, the model and the link is sent. It needs no model, so it also arrives if a provider has no credit. Telegram errors are retried for up to 7 days after the approval. A run that was cut off is taken over after 15 minutes.
 
@@ -90,6 +90,12 @@ awk -F= '/^DASHBOARD_PASSWORD=/{print substr($0, index($0, "=")+1)}' .env.local 
 ```
 
 These commands write to your development deployment. A deploy does not copy the variables, so run them again with `--prod` at the end for production. Without `DASHBOARD_PASSWORD` there, the production dashboard stays locked.
+
+The bot sends nothing until you allow it. When you are ready for real Telegram messages, turn them on in production:
+
+```bash
+npx convex env set RADAR_TELEGRAM_SEND_ENABLED true --prod
+```
 
 ### 5. Browser Dependencies (Playwright)
 

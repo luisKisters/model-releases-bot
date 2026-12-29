@@ -49,7 +49,7 @@ export const processApprovedReleaseDeliveries = internalAction({
 
     // Each attempt can cost model calls, so an old release is given up. The time
     // starts with the approval, because an outage can delay that by days.
-    const approvedAt = candidate.processedAt ?? candidate.discoveredAt;
+    const approvedAt = candidate.approvedAt ?? candidate.discoveredAt;
     if (isStaleRelease(new Date(approvedAt).toISOString(), Date.now())) {
       await ctx.runMutation(internal.releases.markCandidateRejected, {
         id: candidate._id,

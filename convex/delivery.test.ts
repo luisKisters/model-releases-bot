@@ -105,7 +105,7 @@ describe("a release whose summary cannot be written", () => {
     stubNetwork(BAD_DRAFT);
     const id = await approvedRelease(t);
     const approvedAt = NOW + 7 * 24 * 60 * 60_000;
-    await t.run((ctx) => ctx.db.patch("releaseCandidates", id, { processedAt: approvedAt }));
+    await t.run((ctx) => ctx.db.patch("releaseCandidates", id, { approvedAt }));
 
     vi.setSystemTime(approvedAt + 60 * 60_000);
     expect(await deliver(t, 3)).toEqual(["preparation_failed", "preparation_failed", "sent_short"]);
@@ -115,7 +115,11 @@ describe("a release whose summary cannot be written", () => {
     const t = convexTest(schema, modules);
     const calls = stubNetwork(BAD_DRAFT);
     const id = await approvedRelease(t);
-    await t.run((ctx) => ctx.db.patch("releaseCandidates", id, { processedAt: NOW }));
+    await t.run((ctx) => ctx.db.patch("releaseCandidates", id, {
+      approvedAt: NOW,
+      // Saving a summary changes this time. It must not extend the limit.
+      processedAt: NOW + 6 * 24 * 60 * 60_000,
+    }));
 
     vi.setSystemTime(NOW + 8 * 24 * 60 * 60_000);
     expect(await deliver(t, 1)).toEqual(["too_old"]);

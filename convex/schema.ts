@@ -144,6 +144,8 @@ export default defineSchema({
       ),
     ),
     deliveryKey: v.optional(v.string()),
+    // Start of the time limit for the delivery. It never changes.
+    approvedAt: v.optional(v.number()),
     deliveryAttemptCount: v.optional(v.number()),
     deliveryAttemptedAt: v.optional(v.number()),
     deliveryNextAttemptAt: v.optional(v.number()),

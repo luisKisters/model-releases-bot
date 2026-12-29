@@ -136,6 +136,29 @@ describe("release discovery", () => {
     expect(row).toMatchObject({ classificationStatus: "done", gateResult: { shouldSend: kept } });
   });
 
+  test("the first poll of a changed source still reports recent posts", async () => {
+    const t = convexTest(schema, modules);
+    const feed: Feed = { items: [oldPost] };
+    stubNetwork(feed, approve);
+    await pollMistral(t);
+
+    // The registry clears the hash when the URL or parser of a source changes.
+    await t.run(async (ctx) => {
+      const source = await ctx.db
+        .query("sources")
+        .withIndex("by_source_id", (q) => q.eq("sourceId", "mistral-rss"))
+        .unique();
+      await ctx.db.patch("sources", source!._id, { lastContentHash: "", nextPollAt: 0 });
+    });
+    const undated = { title: "Voxtral Old", url: "https://mistral.ai/news/voxtral-old/", date: "" };
+    feed.items.unshift(newPost, undated);
+    await pollMistral(t);
+
+    const rows = await candidates(t);
+    expect(rows.find((row) => row.canonicalArticleUrl === ARTICLE_URL)?.gateResult.shouldSend).toBe(true);
+    expect(rows.find((row) => row.canonicalArticleUrl === undated.url)?.baseline).toBe(true);
+  });
+
   test("after a long pause it skips old posts and still reports recent ones", async () => {
     const t = convexTest(schema, modules);
     const feed: Feed = { items: [{ ...oldPost, date: "Sat, 01 Aug 2026 00:00:00 GMT" }] };

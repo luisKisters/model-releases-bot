@@ -97,7 +97,7 @@ describe("source sync", () => {
     expect(allDue.every((s: { sourceId: string }) => s.sourceId === "openai-news")).toBe(true);
   });
 
-  test("re-enabled changed sources clear old hashes so the next poll is baseline", async () => {
+  test("re-enabled changed sources clear old hashes so the next poll reads the whole list", async () => {
     const t = convexTest(schema, modules);
     const source = {
       sourceId: "qwen-rss",

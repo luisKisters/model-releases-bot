@@ -48,7 +48,8 @@ describe("isStaleRelease", () => {
     expect(isStaleRelease("2026-12-13T00:00:00Z", now, foundAt)).toBe(true);
   });
 
-  it("drops a waiting article after a long pause", () => {
-    expect(isStaleRelease("2026-11-16T00:00:00Z", now, Date.parse("2026-11-16T00:00:00Z"))).toBe(true);
+  it("drops an article that waited for more than 7 days", () => {
+    const published = "2026-12-19T00:00:00Z";
+    expect(isStaleRelease(published, now, Date.parse(published))).toBe(true);
   });
 });

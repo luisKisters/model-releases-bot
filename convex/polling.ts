@@ -163,8 +163,10 @@ function toDiscoveredArticle(source: Doc<"sources">, signal: ParsedSignal, now: 
   const resumedAfterGap = now - (source.lastSuccessAt ?? 0) > POLL_GAP_MS;
   // The same is true for the first poll with new parsers, which can find old
   // articles that the former ones did not see.
-  const unsure = resumedAfterGap || hasOldContentHash(source.lastContentHash);
-  const baseline = !source.lastContentHash || (unsure && !signal.publishedAt);
+  // An empty hash means that the URL or parser of a known source changed.
+  const unsure =
+    resumedAfterGap || source.lastContentHash === "" || hasOldContentHash(source.lastContentHash);
+  const baseline = source.lastContentHash === undefined || (unsure && !signal.publishedAt);
 
   let skipReason: string | null = null;
   if (!eligibility.eligible) skipReason = eligibility.reason;
