@@ -100,6 +100,28 @@ describe("a release whose summary cannot be written", () => {
     expect(await t.run((ctx) => ctx.db.get("releaseCandidates", id))).toMatchObject({ deliveryStatus: "sent" });
   });
 
+  test("has the full time for the delivery when the approval came late", async () => {
+    const t = convexTest(schema, modules);
+    stubNetwork(BAD_DRAFT);
+    const id = await approvedRelease(t);
+    const approvedAt = NOW + 7 * 24 * 60 * 60_000;
+    await t.run((ctx) => ctx.db.patch("releaseCandidates", id, { processedAt: approvedAt }));
+
+    vi.setSystemTime(approvedAt + 60 * 60_000);
+    expect(await deliver(t, 3)).toEqual(["preparation_failed", "preparation_failed", "sent_short"]);
+  });
+
+  test("is given up 7 days after the approval", async () => {
+    const t = convexTest(schema, modules);
+    const calls = stubNetwork(BAD_DRAFT);
+    const id = await approvedRelease(t);
+    await t.run((ctx) => ctx.db.patch("releaseCandidates", id, { processedAt: NOW }));
+
+    vi.setSystemTime(NOW + 8 * 24 * 60 * 60_000);
+    expect(await deliver(t, 1)).toEqual(["too_old"]);
+    expect(calls.telegram).toHaveLength(0);
+  });
+
   test("a Telegram outage repeats only the sending, not the model calls", async () => {
     const t = convexTest(schema, modules);
     let online = false;

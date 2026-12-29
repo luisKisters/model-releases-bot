@@ -47,8 +47,10 @@ export const processApprovedReleaseDeliveries = internalAction({
       return { attempted: 0, reason: "no_pending_release" };
     }
 
-    // Each attempt can cost model calls, so an old release is given up.
-    if (isStaleRelease(new Date(candidate.discoveredAt).toISOString(), Date.now())) {
+    // Each attempt can cost model calls, so an old release is given up. The time
+    // starts with the approval, because an outage can delay that by days.
+    const approvedAt = candidate.processedAt ?? candidate.discoveredAt;
+    if (isStaleRelease(new Date(approvedAt).toISOString(), Date.now())) {
       await ctx.runMutation(internal.releases.markCandidateRejected, {
         id: candidate._id,
         reason: `Not delivered in time. Last error: ${candidate.deliveryError || "none"}`,
