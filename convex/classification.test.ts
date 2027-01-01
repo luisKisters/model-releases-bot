@@ -159,6 +159,38 @@ describe("release discovery", () => {
     expect(rows.find((row) => row.canonicalArticleUrl === undated.url)?.baseline).toBe(true);
   });
 
+  test.each([
+    ["the page has a recent date", "December 26, 2026", true],
+    ["the page has the old date too", "December 8, 2026", false],
+    ["the page has no date", "", false],
+  ])("a new post with an old feed date, when %s", async (_name, pageDate, sent) => {
+    const t = convexTest(schema, modules);
+    const feed: Feed = { items: [oldPost] };
+    stubNetwork(feed, approve, `<article>${pageDate} ${"We are releasing Voxtral 4 today. ".repeat(20)}</article>`);
+    await pollMistral(t);
+    feed.items.unshift({ ...newPost, date: "Tue, 08 Dec 2026 00:00:00 GMT" });
+    await pollMistral(t);
+
+    const row = (await candidates(t)).find((candidate) => candidate.canonicalArticleUrl === ARTICLE_URL);
+    expect(row).toMatchObject({ classificationStatus: "done", gateResult: { shouldSend: sent } });
+  });
+
+  test("an article without a date is not sent after a long pause", async () => {
+    const t = convexTest(schema, modules);
+    const feed: Feed = { items: [oldPost] };
+    let online = false;
+    stubNetwork(feed, () => (online ? approve() : new Response("no credit", { status: 402 })));
+    await pollMistral(t);
+    feed.items.unshift({ ...newPost, date: "" });
+    await pollMistral(t);
+
+    online = true;
+    vi.setSystemTime(Date.now() + 42 * DAY_MS);
+    await t.action(internal.polling.classifyPendingArticles, {});
+    const row = (await candidates(t)).find((candidate) => candidate.canonicalArticleUrl === ARTICLE_URL);
+    expect(row).toMatchObject({ classificationStatus: "done", gateResult: { shouldSend: false } });
+  });
+
   test("after a long pause it skips old posts and still reports recent ones", async () => {
     const t = convexTest(schema, modules);
     const feed: Feed = { items: [{ ...oldPost, date: "Sat, 01 Aug 2026 00:00:00 GMT" }] };

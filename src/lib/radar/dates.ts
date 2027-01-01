@@ -16,7 +16,10 @@ const DATE_LABEL = /\b(?:published|posted|updated|read)(?:\s+on)?:?\s+$/i;
 
 export function toIsoDate(value: string | null | undefined): string | undefined {
   if (!value) return undefined;
-  const time = Date.parse(value);
+  // Midnight in the time zone of the lab stands for a day. In UTC it would be
+  // the day before for a lab in China.
+  const day = value.trim().match(/^(\d{4}-\d{2}-\d{2})T00:00(?::00(?:\.0+)?)?[+-]\d{2}:?\d{2}$/)?.[1];
+  const time = Date.parse(day ?? value);
   return Number.isNaN(time) ? undefined : new Date(time).toISOString();
 }
 

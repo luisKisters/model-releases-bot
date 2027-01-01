@@ -391,14 +391,13 @@ export async function queryArtificialAnalysis(
       const endpointModality = ep.modality;
       for (const raw of rawRows) {
         for (const row of normalizeAARows(raw, endpointModality, ep.path)) {
-          // Filter to requested model names (case-insensitive substring match)
-          const modelLower = row.modelId.toLowerCase();
-          const matchesModel = modelNames.some(
-            (name) =>
-              modelLower.includes(name.toLowerCase()) ||
-              name.toLowerCase().includes(modelLower),
-          );
-          if (matchesModel) {
+          // Only the exact model: "GLM-5.4" contains "GLM-5", which would give
+          // the new model the values of its predecessor.
+          const rowNames = [
+            row.modelId,
+            ...(typeof raw["name"] === "string" ? [splitNameAndEffort(raw["name"]).baseName] : []),
+          ].map(compactName);
+          if (modelNames.some((name) => rowNames.includes(compactName(name)))) {
             rows.push(row);
           }
         }
@@ -662,6 +661,10 @@ function comparableName(name: string): string {
   return name.toLowerCase().replace(/[\s_-]+/g, " ").trim();
 }
 
+function compactName(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
 function entryMatchesModelNames(
   entry: AALeaderboardEntry,
   modelNames: string[],
@@ -867,7 +870,9 @@ function compareClaims(
       continue;
     }
 
-    const diff = Math.abs(vendorNum - aaNum);
+    // Artificial Analysis gives shares from 0 to 1, labs give percent.
+    const scale = aaNum <= 1 && vendorNum > 1 ? 100 : 1;
+    const diff = Math.abs(vendorNum - aaNum * scale);
     if (diff <= NUMERIC_TOLERANCE_PERCENT) return "supported";
     anyContradicted = true;
   }

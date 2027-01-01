@@ -37,6 +37,7 @@ jobs:
         run: npm ci
 
       - name: Run pipeline dry-run
+        shell: bash # with pipefail, so that a failed run is red
         run: npx tsx scripts/radar-smoke.mjs --release-url "${{ inputs.release_url }}" --dry-run 2>&1 | tee smoke-output.txt
 
       - name: Upload output

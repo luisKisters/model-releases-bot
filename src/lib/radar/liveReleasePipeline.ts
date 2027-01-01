@@ -17,6 +17,8 @@ export type LiveReleasePipelineInput = {
   provider: string;
   fallbackTitle: string;
   fallbackSummary?: string;
+  /** Date that passed the age check. The page alone can show none or an older one. */
+  publishedAt?: string;
   approvedModelNames: string[];
   deepseekApiKey?: string;
   openrouterApiKey?: string;
@@ -103,6 +105,7 @@ export async function runLiveReleasePipeline(
   });
   article.title = article.title ?? input.fallbackTitle;
   article.body = article.body ?? input.fallbackSummary ?? input.fallbackTitle;
+  article.publishedAt = input.publishedAt ?? article.publishedAt;
   input.onStage?.("article_fetch_complete");
 
   // The classifier has already approved the text. Check only the address here,
@@ -123,7 +126,7 @@ export async function runLiveReleasePipeline(
 
   const systemCardResult = await extractSystemCards(
     fetched.body,
-    article.canonicalUrl ?? article.finalUrl,
+    article.finalUrl,
     {
       timeoutMs: 15_000,
       maxRetries: 1,
@@ -142,7 +145,7 @@ export async function runLiveReleasePipeline(
       gate.lab ?? input.provider,
       lookupNames,
       article.body,
-      article.canonicalUrl ?? article.finalUrl,
+      article.finalUrl,
       evidenceChunks,
       {
         apiKey: input.artificialAnalysisApiKey,
@@ -165,7 +168,9 @@ export async function runLiveReleasePipeline(
     kimiTimeoutMs: 60_000,
   });
   const orchestration = await runAgentOrchestration(
-    article.canonicalUrl ?? input.articleUrl,
+    // Not the canonical URL of the page: Qwen names a dead address there, and the
+    // Kimi platform names the blog index.
+    input.articleUrl,
     article,
     systemCardResult,
     benchmarkEvidence,

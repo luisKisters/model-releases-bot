@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { findDateInText, isStaleRelease } from "../src/lib/radar/dates";
+import { findDateInText, isStaleRelease, toIsoDate } from "../src/lib/radar/dates";
+
+describe("toIsoDate", () => {
+  it.each([
+    ["2026-12-29T00:00:00+08:00", "2026-12-29T00:00:00.000Z"],
+    ["2026-12-29T09:30:00+08:00", "2026-12-29T01:30:00.000Z"],
+  ])("keeps the day of the lab: %s", (value, expected) => {
+    expect(toIsoDate(value)).toBe(expected);
+  });
+});
 
 describe("findDateInText", () => {
   it.each([

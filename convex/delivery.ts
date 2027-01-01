@@ -19,6 +19,7 @@ import { sendReleasePair } from "../src/lib/radar/telegram";
 // Each attempt costs model calls. After the last one a short alert is sent
 // instead, which needs no model.
 const MAX_WRITER_ATTEMPTS = 3;
+const LEGACY_GRACE_MS = 7 * 24 * 60 * 60_000;
 
 type DeliveryProcessResult = {
   attempted: number;
@@ -49,7 +50,9 @@ export const processApprovedReleaseDeliveries = internalAction({
 
     // Each attempt can cost model calls, so an old release is given up. The time
     // starts with the approval, because an outage can delay that by days.
-    const approvedAt = candidate.approvedAt ?? candidate.discoveredAt;
+    // Rows from before this field get another 7 days, because the version that
+    // wrote them could not send without OpenRouter credit.
+    const approvedAt = candidate.approvedAt ?? candidate.discoveredAt + LEGACY_GRACE_MS;
     if (isStaleRelease(new Date(approvedAt).toISOString(), Date.now())) {
       await ctx.runMutation(internal.releases.markCandidateRejected, {
         id: candidate._id,
@@ -86,13 +89,17 @@ export const processApprovedReleaseDeliveries = internalAction({
     // A run that was cut off counts too, so this can be above the limit.
     const attempt = (candidate.deliveryAttemptCount ?? 0) + 1;
     let writerError = candidate.deliveryError;
-    if (!releaseNote && attempt <= MAX_WRITER_ATTEMPTS) {
+    // The credit can be back since the last try, so a missing credit does not end
+    // the tries. If it is still missing, the short alert follows at once.
+    const lackedCredit = /LLM API error 402/.test(candidate.deliveryError ?? "");
+    if (!releaseNote && (attempt <= MAX_WRITER_ATTEMPTS || lackedCredit)) {
       try {
         const prepared = await runLiveReleasePipeline({
           articleUrl: candidate.canonicalArticleUrl,
           provider: candidate.provider,
           fallbackTitle: candidate.title,
           fallbackSummary: candidate.summary,
+          publishedAt: candidate.publishedAt,
           approvedModelNames: candidate.modelNames,
           deepseekApiKey: process.env.DEEPSEEK_API_KEY,
           openrouterApiKey: process.env.OPENROUTER_API_KEY,

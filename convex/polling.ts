@@ -47,6 +47,12 @@ export const pollDueSources = internalAction({
       result: await pollSource(toPollInput(source)),
     }));
 
+    // Two sources can list the same new article. Only the first entry is stored,
+    // so start with the sources that give a date.
+    const hasDate = ({ result }: (typeof results)[number]) =>
+      result.ok && result.parsedSignals.some((signal) => signal.publishedAt);
+    results.sort((left, right) => Number(hasDate(right)) - Number(hasDate(left)));
+
     const unchanged: Array<Pick<PollSuccess, "contentHash" | "etag" | "lastModified"> & { id: Id<"sources"> }> = [];
     const failures: Array<{ sourceId: string; error: string; statusCode?: number }> = [];
 
@@ -171,7 +177,9 @@ function toDiscoveredArticle(source: Doc<"sources">, signal: ParsedSignal, now: 
   let skipReason: string | null = null;
   if (!eligibility.eligible) skipReason = eligibility.reason;
   else if (baseline) skipReason = "baseline";
-  else if (isStaleRelease(signal.publishedAt, now)) skipReason = "stale_article";
+  // Labs also publish with an old date in the feed. On a source that is read all
+  // the time, a new URL is news, so let the classification check the page itself.
+  else if (unsure && isStaleRelease(signal.publishedAt, now)) skipReason = "stale_article";
 
   return {
     url,
@@ -200,8 +208,8 @@ async function classifyArticle(candidate: Doc<"releaseCandidates">) {
   if (!destination.eligible) {
     throw new Error(`Article redirected to ${fetched.finalUrl} (${destination.reason}).`);
   }
-  // The feed date is explicit, so prefer it to a date read from the page.
-  const publishedAt = candidate.publishedAt ?? articleDate;
+  // Either date can be too early, so the later one counts.
+  const publishedAt = [candidate.publishedAt, articleDate].filter((date) => date !== undefined).sort().at(-1);
   // Some labs put the site root as canonical URL on every page. Such a URL
   // would make all their articles look like duplicates of each other.
   const canonicalUrl = article.canonicalUrl ?? undefined;
@@ -218,10 +226,12 @@ async function classifyArticle(candidate: Doc<"releaseCandidates">) {
       ? canonicalUrl
       : undefined;
 
-  if (isStaleRelease(publishedAt, Date.now(), candidate._creationTime)) {
+  // Without a date, only the waiting time can show that it is old.
+  const foundAt = candidate._creationTime;
+  if (isStaleRelease(publishedAt ?? new Date(foundAt).toISOString(), Date.now(), foundAt)) {
     return {
       approved: false,
-      reason: `Article is too old (${publishedAt}).`,
+      reason: `Article is too old (published ${publishedAt ?? "at an unknown date"}, found ${new Date(foundAt).toISOString()}).`,
       modelNames: [],
       deliveryKey: "",
       publishedAt,

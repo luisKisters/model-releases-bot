@@ -50,6 +50,21 @@ describe("pollSource", () => {
     expect(await pollSource(seen, page("build-2", "gpt-5-4"))).toMatchObject({ ok: true, changed: true });
   });
 
+  it.each([
+    ["the former parsers", "0a1b2c3d", false],
+    ["the present parsers", "list:0a1b2c3d", true],
+  ])("asks only for changes if the last hash is from %s", async (_name, lastContentHash, conditional) => {
+    const fetchImpl = vi.fn(async (_url: string, _init: { headers: Record<string, string> }) => new Response(null, { status: 304 }));
+    await pollSource(
+      { ...source, lastContentHash, etag: "abc", lastModified: "Tue, 01 Dec 2026 00:00:00 GMT" },
+      fetchImpl as unknown as typeof fetch,
+    );
+
+    const headers = fetchImpl.mock.calls[0]![1].headers;
+    expect("if-none-match" in headers).toBe(conditional);
+    expect("if-modified-since" in headers).toBe(conditional);
+  });
+
   it("records fetch failures without throwing", async () => {
     const fetchImpl = vi.fn(async () => new Response("nope", { status: 500, statusText: "Server Error" }));
     const result = await pollSource(source, fetchImpl as unknown as typeof fetch);

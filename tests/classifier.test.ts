@@ -114,6 +114,18 @@ describe("runReleaseClassifier", () => {
     expect(calls.filter((c) => c.role === "release_classifier")).toHaveLength(2);
   });
 
+  it("accepts Chinese release evidence, because kimi.com has pages without English", async () => {
+    const { router } = makeRouter([
+      JSON.stringify({ is_new_model_release: true, model_names: ["Kimi K2.7 Code"], reason: "New model." }),
+    ]);
+    const output = await runReleaseClassifier(
+      { title: "Kimi K2.7 Code", articleText: "Kimi K2.7 Code 正式发布" },
+      router,
+      new CostTracker(10),
+    );
+    expect(output.is_new_model_release).toBe(true);
+  });
+
   it("accepts 'ships' as release evidence", async () => {
     const { router } = makeRouter([
       JSON.stringify({ is_new_model_release: true, model_names: ["Muse Spark 1.1"], reason: "New model." }),

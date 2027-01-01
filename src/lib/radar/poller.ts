@@ -13,12 +13,11 @@ export async function pollSource(source: PollSourceInput, fetchImpl: FetchLike =
       "user-agent": "model-release-radar/0.1 (+https://github.com)",
     };
 
-    if (source.etag) {
-      headers["if-none-match"] = source.etag;
-    }
-
-    if (source.lastModified) {
-      headers["if-modified-since"] = source.lastModified;
+    // A 304 would keep the old hash, and then the next new article would count
+    // as one that the former parsers had missed.
+    if (!hasOldContentHash(source.lastContentHash)) {
+      if (source.etag) headers["if-none-match"] = source.etag;
+      if (source.lastModified) headers["if-modified-since"] = source.lastModified;
     }
 
     const response = await fetchImpl(source.url, {

@@ -14,7 +14,7 @@ const NO_CREDIT = () => new Response(`{"error":{"message":"Insufficient credits"
 type Message = { text: string; reply_to_message_id?: number };
 
 function stubNetwork(writer: () => Response, telegram: () => Response = () => Response.json({ ok: true, result: { message_id: 7 } })) {
-  const calls = { model: 0, telegram: [] as Message[] };
+  const calls = { model: 0, prompts: [] as string[], telegram: [] as Message[] };
   vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input instanceof Request ? input.url : input);
     if (url.startsWith("https://api.telegram.org/")) {
@@ -23,6 +23,7 @@ function stubNetwork(writer: () => Response, telegram: () => Response = () => Re
     }
     if (url.startsWith("https://openrouter.ai/")) {
       calls.model += 1;
+      calls.prompts.push(String(init?.body));
       return writer();
     }
     if (url.startsWith("https://api.deepseek.com/")) {
@@ -30,7 +31,7 @@ function stubNetwork(writer: () => Response, telegram: () => Response = () => Re
       return Response.json({ choices: [{ message: { content: "Summary." } }], usage: {} });
     }
     if (url === ARTICLE_URL) {
-      return new Response(`<title>Voxtral 4</title><article>${"We are releasing Voxtral 4 today. ".repeat(20)}</article>`, {
+      return new Response(`<title>Voxtral 4</title><link rel="canonical" href="https://mistral.ai/news/gone/"><article>${"We are releasing Voxtral 4 today. ".repeat(20)}</article>`, {
         headers: { "content-type": "text/html" },
       });
     }
@@ -109,6 +110,33 @@ describe("a release whose summary cannot be written", () => {
 
     vi.setSystemTime(approvedAt + 60 * 60_000);
     expect(await deliver(t, 3)).toEqual(["preparation_failed", "preparation_failed", "sent_short"]);
+  });
+
+  test("gives the writer the address and the date that were checked", async () => {
+    const t = convexTest(schema, modules);
+    const calls = stubNetwork(BAD_DRAFT);
+    const id = await approvedRelease(t);
+    await t.run((ctx) => ctx.db.patch("releaseCandidates", id, { publishedAt: "2026-12-26T00:00:00.000Z" }));
+
+    await deliver(t, 1);
+    expect(calls.prompts[0]).toContain(`Official Article: ${ARTICLE_URL}`);
+    expect(calls.prompts[0]).not.toContain("https://mistral.ai/news/gone/");
+    expect(calls.prompts[0]).toContain("2026-12-26");
+  });
+
+  test("gets a summary if the credit is back after many tries of the former version", async () => {
+    const t = convexTest(schema, modules);
+    const calls = stubNetwork(BAD_DRAFT);
+    const id = await approvedRelease(t);
+    await t.run((ctx) => ctx.db.patch("releaseCandidates", id, {
+      deliveryStatus: "failed", deliveryAttemptCount: 27, deliveryError: 'LLM API error 402 for role "final_writer"',
+    }));
+
+    // The former version stored no approval time, so this row has more time.
+    vi.setSystemTime(NOW + 8 * 24 * 60 * 60_000);
+    expect(await deliver(t, 2)).toEqual(["sent_short", "no_pending_release"]);
+    expect(calls.prompts.length).toBeGreaterThan(0);
+    expect(calls.telegram[0]!.text).not.toContain("credit");
   });
 
   test("is given up 7 days after the approval", async () => {

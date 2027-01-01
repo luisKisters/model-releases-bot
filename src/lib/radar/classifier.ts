@@ -64,8 +64,9 @@ function buildUserPrompt(input: ReleaseClassifierInput): string {
   return `${lab}Title: ${title}\n\nArticle text:\n${text}`;
 }
 
+// kimi.com serves some release pages only in Chinese.
 export const EXPLICIT_RELEASE_EVIDENCE =
-  /\b(announc(?:e|ed|ing|es)|introduc(?:e|ed|ing|es)|launch(?:ed|ing|es)?|releas(?:e|ed|es|ing)|roll(?:ed|ing)? out|debut(?:s|ed|ing)?|unveil(?:ed|s|ing)?|open[-\s]?sourc(?:e|ed|ing)|ship(?:s|ped|ping)?|available (?:now|today|starting)|now available|generally available)\b/i;
+  /\b(announc(?:e|ed|ing|es)|introduc(?:e|ed|ing|es)|launch(?:ed|ing|es)?|releas(?:e|ed|es|ing)|roll(?:ed|ing)? out|debut(?:s|ed|ing)?|unveil(?:ed|s|ing)?|open[-\s]?sourc(?:e|ed|ing)|ship(?:s|ped|ping)?|available (?:now|today|starting)|now available|generally available)\b|发布|推出|上线|开源/i;
 
 function enforceExplicitReleaseEvidence(
   output: ReleaseClassifierOutput,

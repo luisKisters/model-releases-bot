@@ -240,6 +240,17 @@ describe("queryArtificialAnalysis – available benchmark data", () => {
     }
   });
 
+  it("does not give a new model the values of its predecessor", async () => {
+    const fetchImpl = makeAAFetch({
+      data: [
+        { slug: "glm-5", name: "GLM-5", evaluations: { gpqa: 0.8 } },
+        { slug: "glm-5-4-high", name: "GLM-5.4 (high)", evaluations: { gpqa: 0.9 } },
+      ],
+    });
+    const result = await queryArtificialAnalysis(["GLM-5.4"], ["language"], { apiKey: "test-key", fetchImpl });
+    expect(result.ok && result.rows.map((row) => row.value)).toEqual([0.9]);
+  });
+
   it("includes attributionUrl on every returned row", async () => {
     const rawData = [
       { model_id: "mistral-small-4", benchmark: "MMLU", value: 88.5 },
@@ -459,6 +470,13 @@ describe("resolveClaimStatuses", () => {
     ];
     const resolved = resolveClaimStatuses(claims, aaHit);
     expect(resolved[0]?.status).toBe("supported");
+  });
+
+  it("compares percent with a share from 0 to 1", () => {
+    const claim: BenchmarkClaim = { name: "GPQA", value: "92.1%", source: "vendor_article", sourceUrl: null, provenance: "vendor", status: "missing" };
+    const share = (value: number) => ({ ...aaHit, rows: [{ ...aaRows[0]!, benchmark: "gpqa", value }] });
+    expect(resolveClaimStatuses([claim], share(0.921))[0]?.status).toBe("supported");
+    expect(resolveClaimStatuses([claim], share(0.7))[0]?.status).toBe("contradicted");
   });
 
   it("marks vendor claim as contradicted when values differ beyond tolerance", () => {
