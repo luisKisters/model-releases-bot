@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { sourceRegistry } from "../src/lib/radar/sources";
+import { evaluateClassifierEligibility } from "../src/lib/radar/articleGate";
+import { parseSourceContent } from "../src/lib/radar/parsers";
 import { normalizeToDiscoveryCandidates } from "../src/lib/radar/sourceAdapters";
 import { findStaleSourcesToDisable } from "../src/lib/radar/staleSourceSync";
 
@@ -135,6 +137,18 @@ describe("sourceRegistry — sendable vs discovery roles", () => {
     expect(s!.sourceRole).toBe("discovery");
   });
 
+  it("reads the Meta blog that announces the Muse models", () => {
+    const s = sourceRegistry.find((s) => s.url === "https://research.meta.ai/blog")!;
+    const signals = parseSourceContent(
+      s,
+      `<a href="/blog/muse-glimmer-1-5"></a><a href="/blog/muse-glimmer-1-5">December 18, 2026 Muse Glimmer 1.5: Local Agentic Models</a>`,
+    );
+    expect(signals).toMatchObject([
+      { url: "https://research.meta.ai/blog/muse-glimmer-1-5", publishedAt: "2026-12-18T00:00:00.000Z" },
+    ]);
+    expect(evaluateClassifierEligibility({ provider: s.provider, title: signals[0]!.title, url: signals[0]!.url }).eligible).toBe(true);
+  });
+
   it("xAI news is discovery-only", () => {
     const s = sourceRegistry.find((s) => s.sourceId === "xai-news");
     expect(s).toBeDefined();
@@ -152,9 +166,8 @@ describe("sourceRegistry — sendable vs discovery roles", () => {
     expect(discovery.length).toBe(1);
   });
 
-  it("Qwen uses official blog/release-note sources only", () => {
+  it("Qwen uses the official blog only", () => {
     const qwenSources = sourceRegistry.filter((s) => s.provider === "Qwen");
-    expect(qwenSources.some((s) => s.sourceId === "qwen-rss" && s.sourceRole === "sendable")).toBe(true);
     expect(qwenSources.some((s) => s.sourceId === "qwen-blog" && s.sourceRole === "discovery")).toBe(true);
     expect(JSON.stringify(qwenSources).toLowerCase()).not.toContain("huggingface");
   });
@@ -277,7 +290,11 @@ describe("findStaleSourcesToDisable — stale source cleanup", () => {
 
 describe("normalizeToDiscoveryCandidates — source adapters", () => {
   it("fully decodes nested HTML entities in Alibaba notice URLs", () => {
-    const source = sourceRegistry.find((s) => s.sourceId === "qwen-model-studio-release-notes")!;
+    const source = {
+      ...sourceRegistry.find((s) => s.sourceId === "anthropic-news")!,
+      provider: "Qwen",
+      url: "https://www.alibabacloud.com/help/en/model-studio/model-release-notes",
+    };
     const [candidate] = normalizeToDiscoveryCandidates(
       source,
       '<a href="/en/notice/detail?_p_lc=1&amp;amp;id=1749">Qwen 3.5 series model launch</a>',

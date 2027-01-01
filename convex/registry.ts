@@ -1,10 +1,19 @@
 import { v } from "convex/values";
 import { internalMutation, internalQuery } from "./_generated/server";
 import type { MutationCtx } from "./_generated/server";
+import { internal } from "./_generated/api";
+import { findDueDeliveries, hasDueClassification } from "./releases";
 import { normalizeModelName } from "../src/lib/radar/text";
 import { findStaleSourcesToDisable } from "../src/lib/radar/staleSourceSync";
 
 const STALE_SOURCE_DISABLE_BATCH_SIZE = 500;
+// A source is due a little before its interval ends. Otherwise the cron run that
+// starts exactly then comes seconds too early, and every interval is 5 minutes longer.
+const POLL_SLACK_MS = 60_000;
+
+function nextPollAt(source: { pollEveryMinutes: number }, now: number): number {
+  return now + source.pollEveryMinutes * 60_000 - POLL_SLACK_MS;
+}
 
 const sourceConfig = v.object({
   sourceId: v.string(),
@@ -22,7 +31,7 @@ const sourceConfig = v.object({
 });
 
 export const syncSources = internalMutation({
-  args: { sources: v.array(sourceConfig), now: v.number() },
+  args: { sources: v.array(sourceConfig), now: v.number(), registryVersion: v.optional(v.string()) },
   handler: async (ctx, args) => {
     const configuredSourceIds = new Set(args.sources.map((source) => source.sourceId));
 
@@ -50,6 +59,7 @@ export const syncSources = internalMutation({
           notify: source.notify,
           sourceRole,
           urlIncludes: source.urlIncludes,
+          registryVersion: args.registryVersion,
           nextPollAt: sourceChanged ? args.now : existing.nextPollAt,
           failureCount: sourceChanged ? 0 : existing.failureCount,
           lastError: sourceChanged ? "" : existing.lastError,
@@ -66,6 +76,7 @@ export const syncSources = internalMutation({
         await ctx.db.insert("sources", {
           ...source,
           sourceRole,
+          registryVersion: args.registryVersion,
           nextPollAt: args.now,
           failureCount: 0,
         });
@@ -122,43 +133,6 @@ export const getDueSources = internalQuery({
   },
 });
 
-export const startPollRun = internalMutation({
-  args: { now: v.number(), checkedSources: v.number() },
-  handler: async (ctx, args) => {
-    return await ctx.db.insert("pollRuns", {
-      startedAt: args.now,
-      checkedSources: args.checkedSources,
-      changedSources: 0,
-      failedSources: 0,
-      createdSignals: 0,
-      notificationAttempts: 0,
-      status: "running",
-    });
-  },
-});
-
-export const finishPollRun = internalMutation({
-  args: {
-    runId: v.id("pollRuns"),
-    finishedAt: v.number(),
-    changedSources: v.number(),
-    failedSources: v.number(),
-    createdSignals: v.number(),
-    notificationAttempts: v.number(),
-    status: v.string(),
-  },
-  handler: async (ctx, args) => {
-    await ctx.db.patch(args.runId, {
-      finishedAt: args.finishedAt,
-      changedSources: args.changedSources,
-      failedSources: args.failedSources,
-      createdSignals: args.createdSignals,
-      notificationAttempts: args.notificationAttempts,
-      status: args.status,
-    });
-  },
-});
-
 export const recordPollSuccess = internalMutation({
   args: {
     sourceId: v.string(),
@@ -191,20 +165,9 @@ export const recordPollSuccess = internalMutation({
     }
 
     const isBaseline = !source.lastContentHash;
-    const nextPollAt = args.now + source.pollEveryMinutes * 60_000;
     const notificationsToSend = [];
     let createdSignals = 0;
     const createdSignalFingerprints: string[] = [];
-
-    if (args.contentHash) {
-      await ctx.db.insert("snapshots", {
-        sourceId: source.sourceId,
-        contentHash: args.contentHash,
-        fetchedAt: args.now,
-        itemCount: args.parsedSignals.length,
-        sampleTitles: args.parsedSignals.slice(0, 5).map((signal) => signal.title),
-      });
-    }
 
     for (const signal of args.parsedSignals) {
       const existingSignal = await ctx.db
@@ -212,10 +175,7 @@ export const recordPollSuccess = internalMutation({
         .withIndex("by_fingerprint", (q) => q.eq("fingerprint", signal.fingerprint))
         .unique();
 
-      if (existingSignal) {
-        await ctx.db.patch(existingSignal._id, { lastSeenAt: args.now, rawHash: args.contentHash ?? "" });
-        continue;
-      }
+      if (existingSignal) continue;
 
       await ctx.db.insert("signals", {
         fingerprint: signal.fingerprint,
@@ -256,7 +216,7 @@ export const recordPollSuccess = internalMutation({
     }
 
     await ctx.db.patch(source._id, {
-      nextPollAt,
+      nextPollAt: nextPollAt(source, args.now),
       lastPolledAt: args.now,
       lastSuccessAt: args.now,
       lastContentHash: args.contentHash ?? source.lastContentHash,
@@ -270,71 +230,108 @@ export const recordPollSuccess = internalMutation({
   },
 });
 
-export const recordPollFailure = internalMutation({
+/**
+ * Ends a poll run in one transaction: notes the sources without news and the
+ * failed ones, and starts the next steps only if there is work for them.
+ */
+export const finishPoll = internalMutation({
   args: {
-    sourceId: v.string(),
     now: v.number(),
-    error: v.string(),
-    statusCode: v.optional(v.number()),
+    unchanged: v.array(
+      v.object({
+        id: v.id("sources"),
+        contentHash: v.optional(v.string()),
+        etag: v.optional(v.string()),
+        lastModified: v.optional(v.string()),
+      }),
+    ),
+    failures: v.array(
+      v.object({ sourceId: v.string(), error: v.string(), statusCode: v.optional(v.number()) }),
+    ),
   },
   handler: async (ctx, args) => {
-    const source = await ctx.db
-      .query("sources")
-      .withIndex("by_source_id", (q) => q.eq("sourceId", args.sourceId))
-      .unique();
-
-    if (!source) {
-      return { notificationsToSend: [] };
+    for (const { id, ...seen } of args.unchanged) {
+      const source = await ctx.db.get("sources", id);
+      if (!source) continue;
+      await ctx.db.patch("sources", id, {
+        nextPollAt: nextPollAt(source, args.now),
+        lastPolledAt: args.now,
+        lastSuccessAt: args.now,
+        lastContentHash: seen.contentHash ?? source.lastContentHash,
+        etag: seen.etag ?? source.etag,
+        lastModified: seen.lastModified ?? source.lastModified,
+        failureCount: 0,
+        lastError: "",
+      });
     }
 
-    const failureCount = source.failureCount + 1;
-    await ctx.db.patch(source._id, {
-      nextPollAt: args.now + source.pollEveryMinutes * 60_000,
-      lastPolledAt: args.now,
-      failureCount,
-      lastError: args.statusCode ? `${args.statusCode}: ${args.error}` : args.error,
-    });
-
-    if (failureCount !== 10) {
-      return { notificationsToSend: [] };
+    const notificationsToSend = [];
+    for (const failure of args.failures) {
+      const notification = await recordFailure(ctx, failure, args.now);
+      if (notification) notificationsToSend.push(notification);
     }
 
-    const fingerprint = `${source.sourceId}:failure:${failureCount}`;
-    await ctx.db.insert("signals", {
-      fingerprint,
-      provider: source.provider,
-      sourceId: source.sourceId,
-      sourceLabel: source.label,
-      sourceUrl: source.url,
-      title: `${source.label} failed 10 times`,
-      url: source.url,
-      modelNames: [],
-      confidence: "weak_page_change",
-      signalType: "source_failure",
-      firstSeenAt: args.now,
-      lastSeenAt: args.now,
-      rawHash: "",
-      notified: false,
-      baseline: false,
-    });
+    const now = Date.now();
+    if (await hasDueClassification(ctx, now)) {
+      await ctx.scheduler.runAfter(0, internal.polling.classifyPendingArticles, {});
+    }
+    if (
+      process.env.RADAR_TELEGRAM_SEND_ENABLED === "true" &&
+      (await findDueDeliveries(ctx, now)).length > 0
+    ) {
+      await ctx.scheduler.runAfter(0, internal.delivery.processApprovedReleaseDeliveries, {});
+    }
 
-    return {
-      notificationsToSend: [
-        {
-          fingerprint,
-          provider: source.provider,
-          sourceId: source.sourceId,
-          title: `${source.label} failed 10 times: ${args.error}`,
-          url: source.url,
-          sourceLabel: source.label,
-          failureError: args.error,
-          confidence: "source_failure",
-          modelNames: [],
-        },
-      ],
-    };
+    return { notificationsToSend };
   },
 });
+
+async function recordFailure(
+  ctx: MutationCtx,
+  failure: { sourceId: string; error: string; statusCode?: number },
+  now: number,
+) {
+  const source = await ctx.db
+    .query("sources")
+    .withIndex("by_source_id", (q) => q.eq("sourceId", failure.sourceId))
+    .unique();
+  if (!source) return null;
+
+  const failureCount = source.failureCount + 1;
+  await ctx.db.patch(source._id, {
+    nextPollAt: nextPollAt(source, now),
+    lastPolledAt: now,
+    failureCount,
+    lastError: failure.statusCode ? `${failure.statusCode}: ${failure.error}` : failure.error,
+  });
+  if (failureCount !== 10) return null;
+
+  // The time keeps a second outage of the same source apart from the first one.
+  const fingerprint = `${source.sourceId}:failure:${now}`;
+  await ctx.db.insert("signals", {
+    fingerprint,
+    provider: source.provider,
+    sourceId: source.sourceId,
+    sourceLabel: source.label,
+    sourceUrl: source.url,
+    title: `${source.label} failed 10 times`,
+    url: source.url,
+    modelNames: [],
+    confidence: "weak_page_change",
+    signalType: "source_failure",
+    firstSeenAt: now,
+    lastSeenAt: now,
+    rawHash: "",
+    notified: false,
+    baseline: false,
+  });
+  return {
+    fingerprint,
+    sourceId: source.sourceId,
+    sourceLabel: source.label,
+    failureError: failure.error,
+  };
+}
 
 export const recordNotification = internalMutation({
   args: {

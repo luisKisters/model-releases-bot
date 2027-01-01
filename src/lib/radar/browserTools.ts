@@ -101,6 +101,7 @@ export function extractArticleFromHtml(html: string, baseUrl: string): Extracted
     publishedAt,
     updatedAt,
     body,
+    bodyStart: bodySection ? firstLines(bodySection) : undefined,
     headings,
     outboundLinks,
     images,
@@ -119,7 +120,7 @@ function extractTitle(html: string): string | null {
 
   const titleTag = html.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1];
   if (titleTag) {
-    return decodeHtmlEntities(titleTag).trim().replace(/\s*[|\-–—]\s*.+$/, "").trim();
+    return decodeHtmlEntities(titleTag).trim().replace(/\s+[|\-–—]\s+.+$/, "").trim();
   }
 
   const h1 = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1];
@@ -145,35 +146,67 @@ function extractMeta(html: string, names: string[]): string | null {
 
 function extractJsonLdDate(html: string, field: string): string | null {
   const scripts = [...html.matchAll(/<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)];
-  for (const match of scripts) {
+  const entities = scripts.flatMap((match) => {
     try {
-      const data = JSON.parse(match[1]) as Record<string, unknown>;
-      const value = data[field];
-      if (typeof value === "string") {
-        return value;
-      }
+      return collectEntities(JSON.parse(match[1] ?? "")).filter((entity) => typeof entity[field] === "string");
     } catch {
-      // skip malformed JSON-LD
+      return []; // skip malformed JSON-LD
     }
-  }
-  return null;
+  });
+  // The graph can also date the website or the company, so look for the article.
+  const entity =
+    entities.find((entry) => /Article|BlogPosting|Report/.test(String(entry["@type"]))) ??
+    entities.find((entry) => !/WebSite|Organization|Person/.test(String(entry["@type"])));
+  return entity ? String(entity[field]) : null;
+}
+
+const MIN_ARTICLE_TEXT_LENGTH = 400;
+/** An <article> that holds the page heading is the real one, so it can be short. */
+const MIN_HEADED_ARTICLE_TEXT_LENGTH = 100;
+
+/** JSON-LD often nests the article in an array or in "@graph". */
+function collectEntities(value: unknown): Array<Record<string, unknown>> {
+  if (typeof value !== "object" || value === null) return [];
+  return [value as Record<string, unknown>, ...Object.values(value).flatMap(collectEntities)];
 }
 
 function extractBodySection(html: string): string | null {
-  const article = html.match(/<article\b[\s\S]*?<\/article>/i)?.[0];
-  if (article) return article;
+  const articles = [...html.matchAll(/<article\b[\s\S]*?<\/article>/gi)].map((match) => match[0]);
+  const headed = articles.find(
+    (section) => /<h1\b/i.test(section) && stripTags(section).length >= MIN_HEADED_ARTICLE_TEXT_LENGTH,
+  );
+  if (headed) return headed;
 
-  const main = html.match(/<main\b[\s\S]*?<\/main>/i)?.[0];
-  if (main) return main;
+  // Later <article>s are often related posts. If the first one is too short,
+  // take the whole main part, which holds the announcement in any case.
+  const candidates = [
+    articles[0],
+    html.match(/<main\b[\s\S]*?<\/main>/i)?.[0],
+    html.match(/<(?:div|section)[^>]+role=["']main["'][^>]*>[\s\S]*?<\/(?:div|section)>/i)?.[0],
+    html.match(/<div[^>]+(?:class|id)=["'][^"']*(?:post|content|entry|article|story|text|body)[^"']*["'][^>]*>[\s\S]*?<\/div>/i)?.[0],
+  ].filter((section): section is string => Boolean(section));
 
-  const roleMain = html.match(/<(?:div|section)[^>]+role=["']main["'][^>]*>[\s\S]*?<\/(?:div|section)>/i)?.[0];
-  if (roleMain) return roleMain;
+  // The first match is not always the article. Some labs put <article> around a
+  // small teaser card, or nest <div>s so that the content match ends early.
+  const substantial = candidates.find((section) => stripTags(section).length >= MIN_ARTICLE_TEXT_LENGTH);
+  if (substantial) return substantial;
 
-  const contentDiv =
-    html.match(/<div[^>]+(?:class|id)=["'][^"']*(?:post|content|entry|article|story|text|body)[^"']*["'][^>]*>[\s\S]*?<\/div>/i)?.[0];
-  if (contentDiv) return contentDiv;
+  const page = html
+    .match(/<body\b[\s\S]*<\/body>/i)?.[0]
+    .replace(/<(script|style|nav|header|footer)\b[\s\S]*?<\/\1>/gi, " ");
+  if (page && stripTags(page).length >= MIN_ARTICLE_TEXT_LENGTH) return page;
 
-  return null;
+  return candidates[0] ?? null;
+}
+
+function firstLines(html: string): string {
+  return html
+    .replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, " ")
+    .split(/<br\b[^>]*>|<\/?(?:p|div|h[1-6]|li|section|header)\b[^>]*>/i)
+    .map(stripTags)
+    .filter(Boolean)
+    .join("\n")
+    .slice(0, 300);
 }
 
 function extractHeadings(html: string): string[] {

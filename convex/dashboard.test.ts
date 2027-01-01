@@ -1,11 +1,36 @@
 // @vitest-environment edge-runtime
 /// <reference types="vite/client" />
 import { convexTest } from "convex-test";
-import { expect, test, describe } from "vitest";
+import { afterEach, beforeEach, expect, test, describe, vi } from "vitest";
 import { internal, api } from "./_generated/api";
 import schema from "./schema";
 
 const modules = import.meta.glob("./**/*.ts");
+const PASSWORD = "a-long-test-password";
+
+beforeEach(() => vi.stubEnv("DASHBOARD_PASSWORD", PASSWORD));
+afterEach(() => vi.unstubAllEnvs());
+
+describe("dashboard login", () => {
+  test.each([
+    ["the right password", PASSWORD, PASSWORD, "granted"],
+    ["a wrong password", PASSWORD, "a-long-test-passworx", "wrong_password"],
+    ["only the start of the password", PASSWORD, "a-long", "wrong_password"],
+    ["no password", PASSWORD, "", "wrong_password"],
+    ["no password on a server without one", "", "", "not_set_up"],
+    ["a password that is too short to be safe", "short", "short", "not_set_up"],
+  ])("%s", async (_name, configured, password, expected) => {
+    vi.stubEnv("DASHBOARD_PASSWORD", configured);
+    const t = convexTest(schema, modules);
+
+    expect(await t.query(api.dashboard.access, { password })).toBe(expected);
+    for (const query of [api.dashboard.overview, api.dashboard.sources]) {
+      const result = t.query(query, { password });
+      if (expected === "granted") await expect(result).resolves.toBeDefined();
+      else await expect(result).rejects.toThrow("Login required");
+    }
+  });
+});
 
 const baseSrc = {
   provider: "OpenAI",
@@ -36,7 +61,7 @@ describe("dashboard overview shape", () => {
   test("overview query returns expected top-level keys", async () => {
     const t = convexTest(schema, modules);
 
-    const overview = await t.query(api.dashboard.overview, {});
+    const overview = await t.query(api.dashboard.overview, { password: PASSWORD });
 
     expect(overview).toMatchObject({
       telegramConfigured: expect.any(Boolean),
@@ -47,11 +72,6 @@ describe("dashboard overview shape", () => {
         artificialAnalysis: expect.any(Boolean),
       }),
       missingSecrets: expect.any(Array),
-      sources: expect.any(Array),
-      activeSourceCount: expect.any(Number),
-      disabledSourceCount: expect.any(Number),
-      sendableSourceCount: expect.any(Number),
-      discoverySourceCount: expect.any(Number),
       signals: expect.any(Array),
       models: expect.any(Array),
       notifications: expect.any(Array),
@@ -64,13 +84,12 @@ describe("dashboard overview shape", () => {
         rejectedNoteCount: expect.any(Number),
         totalUnsupportedClaims: expect.any(Number),
       }),
-      failedSources: expect.any(Array),
     });
   });
 
   test("secret values are never exposed — only booleans", async () => {
     const t = convexTest(schema, modules);
-    const overview = await t.query(api.dashboard.overview, {});
+    const overview = await t.query(api.dashboard.overview, { password: PASSWORD });
 
     // Secrets object only contains booleans
     for (const [key, val] of Object.entries(overview.secrets)) {
@@ -101,13 +120,11 @@ describe("dashboard overview shape", () => {
       now,
     });
 
-    const overview = await t.query(api.dashboard.overview, {});
+    const overview = await t.query(api.dashboard.sources, { password: PASSWORD });
 
     // anthropic-news is active discovery; openai-news-rss is disabled
     expect(overview.activeSourceCount).toBe(1);
     expect(overview.disabledSourceCount).toBe(1);
-    expect(overview.sendableSourceCount).toBe(0); // no notify=true active source
-    expect(overview.discoverySourceCount).toBe(1); // anthropic-news
   });
 
   test("disabled stale sources appear in sources list", async () => {
@@ -128,41 +145,20 @@ describe("dashboard overview shape", () => {
       now,
     });
 
-    const overview = await t.query(api.dashboard.overview, {});
-    const sourceIds = overview.sources.map((s: { sourceId: string }) => s.sourceId);
+    const overview = await t.query(api.dashboard.sources, { password: PASSWORD });
+    const sourceIds = overview.sources.map((s) => s.label);
 
-    expect(sourceIds).toContain("openai-news-rss"); // still visible, just disabled
-    expect(sourceIds).toContain("anthropic-news");
+    expect(sourceIds).toContain("OpenAI news"); // still visible, just disabled
+    expect(sourceIds).toContain("Anthropic news");
 
-    const openaiRow = overview.sources.find((s: { sourceId: string }) => s.sourceId === "openai-news-rss");
+    const openaiRow = overview.sources.find((s) => s.label === "OpenAI news");
     expect(openaiRow!.enabled).toBe(false);
     expect(openaiRow!.lastError).toBe("disabled: source removed from registry");
   });
 
-  test("sendable vs discovery source labeling", async () => {
-    const t = convexTest(schema, modules);
-    const now = 1000;
-
-    await t.mutation(internal.registry.syncSources, {
-      sources: [
-        { ...baseSrc, sourceId: "openai-news-rss" }, // notify: true = sendable
-        discoverySrc,                                   // notify: false = discovery
-      ],
-      now,
-    });
-
-    const overview = await t.query(api.dashboard.overview, {});
-
-    const openaiRow = overview.sources.find((s: { sourceId: string }) => s.sourceId === "openai-news-rss");
-    const anthropicRow = overview.sources.find((s: { sourceId: string }) => s.sourceId === "anthropic-news");
-
-    expect(openaiRow!.notify).toBe(true);   // sendable
-    expect(anthropicRow!.notify).toBe(false); // discovery-only
-  });
-
   test("lastSentNotification is null when no sends have occurred", async () => {
     const t = convexTest(schema, modules);
-    const overview = await t.query(api.dashboard.overview, {});
+    const overview = await t.query(api.dashboard.overview, { password: PASSWORD });
     expect(overview.lastSentNotification).toBeNull();
   });
 
@@ -181,7 +177,7 @@ describe("dashboard overview shape", () => {
       now: 2000,
     });
 
-    const overview = await t.query(api.dashboard.overview, {});
+    const overview = await t.query(api.dashboard.overview, { password: PASSWORD });
     expect(overview.lastSentNotification).not.toBeNull();
     expect(overview.lastSentNotification!.status).toBe("sent");
     expect(overview.lastSentNotification!.createdAt).toBe(2000);
@@ -253,7 +249,7 @@ describe("dashboard overview shape", () => {
       now,
     });
 
-    const overview = await t.query(api.dashboard.overview, {});
+    const overview = await t.query(api.dashboard.overview, { password: PASSWORD });
     expect(overview.evalScoreSummary.verifiedNoteCount).toBe(1);
     expect(overview.evalScoreSummary.rejectedNoteCount).toBe(1);
     expect(overview.evalScoreSummary.totalUnsupportedClaims).toBe(2);
@@ -312,7 +308,8 @@ describe("dashboard overview shape", () => {
       now,
     });
 
-    const overview = await t.query(api.dashboard.overview, {});
+    await t.run((ctx) => ctx.db.patch("releaseCandidates", cand.id, { classificationStatus: "done" }));
+    const overview = await t.query(api.dashboard.overview, { password: PASSWORD });
     const row = overview.releaseCandidates.find(
       (c: { canonicalArticleUrl: string }) => c.canonicalArticleUrl === "https://deepseek.com/news/v4c",
     );
@@ -361,7 +358,7 @@ describe("dashboard overview shape", () => {
       now,
     });
 
-    const overview = await t.query(api.dashboard.overview, {});
+    const overview = await t.query(api.dashboard.overview, { password: PASSWORD });
     const note = overview.verifiedNotes.find(
       (n: { canonicalArticleUrl: string }) => n.canonicalArticleUrl === "https://openai.com/blog/gpt-5",
     );
@@ -382,22 +379,15 @@ describe("dashboard overview shape", () => {
 
     // Record 10 failures to trigger source_failure signal
     for (let i = 0; i < 10; i++) {
-      await t.mutation(internal.registry.recordPollFailure, {
-        sourceId: "openai-news-rss",
+      await t.mutation(internal.registry.finishPoll, {
         now: now + i * 1000,
-        error: "connection refused",
-        statusCode: 503,
+        unchanged: [],
+        failures: [{ sourceId: "openai-news-rss", error: "connection refused", statusCode: 503 }],
       });
     }
 
-    const overview = await t.query(api.dashboard.overview, {});
-    expect(overview.failedSources.length).toBeGreaterThan(0);
-
-    const failedRow = overview.failedSources.find(
-      (s: { sourceId: string }) => s.sourceId === "openai-news-rss",
-    );
-    expect(failedRow).toBeDefined();
-    expect(failedRow!.failureCount).toBe(10);
-    expect(failedRow!.lastError).toContain("503");
+    const { sources, failedSourceCount } = await t.query(api.dashboard.sources, { password: PASSWORD });
+    expect(failedSourceCount).toBe(1);
+    expect(sources[0]).toMatchObject({ failureCount: 10, lastError: "503: connection refused" });
   });
 });

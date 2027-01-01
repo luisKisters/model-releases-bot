@@ -73,6 +73,8 @@ export type BenchmarkOptions = {
   fetchImpl?: FetchImpl;
   timeoutMs?: number;
   requireArtificialAnalysis?: boolean;
+  /** Set when the classifier approved the names, so that no name filter drops one. */
+  modelNamesApproved?: boolean;
 };
 
 // --- Lab modality mapping ---
@@ -389,14 +391,13 @@ export async function queryArtificialAnalysis(
       const endpointModality = ep.modality;
       for (const raw of rawRows) {
         for (const row of normalizeAARows(raw, endpointModality, ep.path)) {
-          // Filter to requested model names (case-insensitive substring match)
-          const modelLower = row.modelId.toLowerCase();
-          const matchesModel = modelNames.some(
-            (name) =>
-              modelLower.includes(name.toLowerCase()) ||
-              name.toLowerCase().includes(modelLower),
-          );
-          if (matchesModel) {
+          // Only the exact model: "GLM-5.4" contains "GLM-5", which would give
+          // the new model the values of its predecessor.
+          const rowNames = [
+            row.modelId,
+            ...(typeof raw["name"] === "string" ? [splitNameAndEffort(raw["name"]).baseName] : []),
+          ].map(compactName);
+          if (modelNames.some((name) => rowNames.includes(compactName(name)))) {
             rows.push(row);
           }
         }
@@ -655,16 +656,25 @@ const VARIANT_QUALIFIERS = new Set([
   "plus", "max", "ultra", "small", "medium", "large", "instant", "preview",
 ]);
 
+/** Labs and the leaderboard write one name as "DeepSeek V4 Pro" or "DeepSeek-V4-Pro". */
+function comparableName(name: string): string {
+  return name.toLowerCase().replace(/[\s_-]+/g, " ").trim();
+}
+
+function compactName(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
 function entryMatchesModelNames(
   entry: AALeaderboardEntry,
   modelNames: string[],
   allBaseNames: ReadonlySet<string>,
 ): boolean {
-  const baseLower = entry.baseName.toLowerCase().trim();
+  const baseLower = comparableName(entry.baseName);
   return modelNames.some((name) => {
-    const nameLower = name.toLowerCase().trim();
+    const nameLower = comparableName(name);
     if (!nameLower) return false;
-    if (baseLower === nameLower) return true;
+    if (baseLower.replaceAll(" ", "") === nameLower.replaceAll(" ", "")) return true;
     if (allBaseNames.has(nameLower)) return false;
     if (!baseLower.startsWith(`${nameLower} `)) return false;
     return VARIANT_QUALIFIERS.has(baseLower.slice(nameLower.length + 1));
@@ -806,7 +816,7 @@ function computePricingComparison(
 
 export function computePlacements(leaderboard: AALeaderboard, modelNames: string[]): ModelPlacements {
   const entries = leaderboard.entries;
-  const allBaseNames = new Set(entries.map((e) => e.baseName.toLowerCase().trim()));
+  const allBaseNames = new Set(entries.map((e) => comparableName(e.baseName)));
 
   const indices: IndexPlacement[] = [];
   for (const index of AA_CAPABILITY_INDICES) {
@@ -860,7 +870,9 @@ function compareClaims(
       continue;
     }
 
-    const diff = Math.abs(vendorNum - aaNum);
+    // Artificial Analysis gives shares from 0 to 1, labs give percent.
+    const scale = aaNum <= 1 && vendorNum > 1 ? 100 : 1;
+    const diff = Math.abs(vendorNum - aaNum * scale);
     if (diff <= NUMERIC_TOLERANCE_PERCENT) return "supported";
     anyContradicted = true;
   }
@@ -897,7 +909,9 @@ export async function aggregateBenchmarkEvidence(
   options: BenchmarkOptions = {},
 ): Promise<BenchmarkEvidence> {
   const modality = getLabModalities(lab);
-  const scopedModelNames = filterModelNamesForLab(lab, modelNames);
+  const scopedModelNames = options.modelNamesApproved
+    ? modelNames
+    : filterModelNamesForLab(lab, modelNames);
 
   // Extract vendor claims from article text
   const articleClaims = extractBenchmarkClaims(articleText, "vendor_article", articleUrl);

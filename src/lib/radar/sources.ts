@@ -33,22 +33,26 @@ export const sourceRegistry: SourceConfig[] = [
 
   source("mistral-rss", "Mistral", "Mistral RSS", "https://mistral.ai/rss.xml", "rssAtom", "sendable"),
 
-  source("deepseek-news", "DeepSeek", "DeepSeek official news", "https://api-docs.deepseek.com/news/", "html", "discovery"),
+  source("deepseek-news", "DeepSeek", "DeepSeek official news", "https://api-docs.deepseek.com/sitemap.xml", "sitemap", "discovery", ["/news/news"]),
 
   source("meta-ai-blog", "Meta Llama", "AI at Meta blog", "https://ai.meta.com/blog/", "html", "discovery"),
+  // Meta announces its Muse models here. The blog above got no new model after July 2026.
+  source("meta-research-blog", "Meta Llama", "Meta AI research blog", "https://research.meta.ai/blog", "html", "discovery"),
 
   source("xai-news", "xAI", "xAI news", "https://x.ai/news", "html", "discovery"),
 
-  source("qwen-rss", "Qwen", "Qwen blog RSS", "https://qwenlm.github.io/blog/index.xml", "rssAtom", "sendable"),
-  source("qwen-blog", "Qwen", "Qwen blog", "https://qwen.ai/blog", "html", "discovery"),
-  source(
-    "qwen-model-studio-release-notes",
-    "Qwen",
-    "Alibaba Model Studio release notes",
-    "https://www.alibabacloud.com/help/en/model-studio/model-release-notes",
-    "html",
-    "discovery",
-  ),
+  {
+    ...source(
+      "qwen-blog",
+      "Qwen",
+      "Qwen blog",
+      "https://qwen.ai/api/v2/article/retrieval?language=en-US&type=qwen_ai",
+      "qwenBlogApi",
+      "discovery",
+    ),
+    // The endpoint always returns all articles in full, about 5 MB.
+    pollEveryMinutes: 60,
+  },
 
   source("kimi-blog", "Kimi", "Kimi research blog", "https://www.kimi.com/blog/", "html", "discovery"),
   source("kimi-resources", "Kimi", "Kimi resources", "https://www.kimi.com/resources", "html", "discovery"),
@@ -61,15 +65,7 @@ export const sourceRegistry: SourceConfig[] = [
     "https://docs.z.ai/sitemap.xml",
     "sitemap",
     "discovery",
-    ["/release-notes/", "/guides/llm/glm", "/guides/vlm/glm", "/guides/audio/glm", "/guides/image/glm"],
-  ),
-  source(
-    "zai-release-notes",
-    "Z.ai",
-    "Z.ai release notes",
-    "https://docs.z.ai/release-notes/new-released",
-    "html",
-    "discovery",
+    ["/guides/llm/", "/guides/vlm/", "/guides/audio/", "/guides/image/", "/guides/video/"],
   ),
 
   source("minimax-news", "MiniMax", "MiniMax news", "https://www.minimax.io/news", "html", "discovery"),
@@ -78,7 +74,7 @@ export const sourceRegistry: SourceConfig[] = [
     "minimax-model-release-notes",
     "MiniMax",
     "MiniMax model release notes",
-    "https://platform.minimax.io/docs/release-notes/models",
+    "https://platform.minimax.io/docs/release-notes/models.md",
     "html",
     "discovery",
   ),
@@ -96,8 +92,8 @@ export const sourceRegistry: SourceConfig[] = [
   source(
     "nvidia-nemotron-feed",
     "NVIDIA Nemotron",
-    "NVIDIA Nemotron research feed",
-    "https://research.nvidia.com/labs/nemotron/feed.xml",
+    "NVIDIA Nemotron developer blog feed",
+    "https://developer.nvidia.com/blog/tag/nemotron/feed/",
     "rssAtom",
     "sendable",
   ),
@@ -118,7 +114,7 @@ export const sourceRegistry: SourceConfig[] = [
     "rssAtom",
     "discovery",
   ),
-  source("deepgram-blog", "Deepgram", "Deepgram blog", "https://deepgram.com/learn", "html", "discovery"),
+  source("deepgram-blog", "Deepgram", "Deepgram blog", "https://deepgram.com/blog", "html", "discovery"),
 
   source(
     "elevenlabs-changelog-rss",

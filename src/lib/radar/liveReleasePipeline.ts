@@ -5,12 +5,11 @@ import {
   type AALeaderboardResult,
   type BenchmarkEvidence,
 } from "./benchmarks";
-import { extractArticleFromHtml } from "./browserTools";
-import { evaluateArticleGate } from "./articleGate";
-import { fetchUrl } from "./fetching";
+import { fetchArticle } from "./articleFetch";
+import { evaluateClassifierEligibility } from "./articleGate";
 import { CostTracker, createLlmRouter } from "./llm";
 import { extractSystemCards, type SystemCardResult } from "./systemCards";
-import { extractModelNames } from "./text";
+import { extractModelNames, withModelAliases } from "./text";
 import type { ExtractedArticle } from "./types";
 
 export type LiveReleasePipelineInput = {
@@ -18,6 +17,8 @@ export type LiveReleasePipelineInput = {
   provider: string;
   fallbackTitle: string;
   fallbackSummary?: string;
+  /** Date that passed the age check. The page alone can show none or an older one. */
+  publishedAt?: string;
   approvedModelNames: string[];
   deepseekApiKey?: string;
   openrouterApiKey?: string;
@@ -86,7 +87,7 @@ export function requireVerifiedV22Pair(
     message1Sections.some((section) => !message1.includes(section)) ||
     message2Sections.some((section) => !message2.includes(section))
   ) {
-    throw new Error(
+    throw new LiveReleaseRejectedError(
       "Verified writer did not produce the required v2.2 AI-summary/Artificial-Analysis two-message format; refusing the legacy one-card fallback.",
     );
   }
@@ -98,23 +99,26 @@ export async function runLiveReleasePipeline(
   input: LiveReleasePipelineInput,
 ): Promise<LiveReleasePipelineResult> {
   input.onStage?.("article_fetch_started");
-  const fetched = await fetchUrl(input.articleUrl, {
+  const { fetched, article } = await fetchArticle(input.articleUrl, {
     timeoutMs: 20_000,
     maxRetries: 1,
   });
-  const article = extractArticleFromHtml(fetched.body, fetched.finalUrl);
-  article.finalUrl = fetched.finalUrl;
   article.title = article.title ?? input.fallbackTitle;
   article.body = article.body ?? input.fallbackSummary ?? input.fallbackTitle;
+  article.publishedAt = input.publishedAt ?? article.publishedAt;
   input.onStage?.("article_fetch_complete");
 
-  const gate = evaluateArticleGate({
+  // The classifier has already approved the text. Check only the address here,
+  // and use the final one, because the text comes from there after a redirect.
+  // A keyword gate on the full article rejects real releases, because most of
+  // them mention words such as "workflow", "integration" or "benchmark".
+  const gate = evaluateClassifierEligibility({
     provider: input.provider,
-    title: article.title,
-    url: article.canonicalUrl ?? article.finalUrl,
+    title: `${input.fallbackTitle} ${article.title}`,
+    url: fetched.finalUrl,
     summary: article.body.slice(0, 2_000),
   });
-  if (!gate.shouldSend || gate.alertKind !== "model_release") {
+  if (!gate.eligible) {
     throw new LiveReleaseRejectedError(
       `Full-article release gate rejected this candidate: ${gate.reason}.`,
     );
@@ -122,7 +126,7 @@ export async function runLiveReleasePipeline(
 
   const systemCardResult = await extractSystemCards(
     fetched.body,
-    article.canonicalUrl ?? article.finalUrl,
+    article.finalUrl,
     {
       timeoutMs: 15_000,
       maxRetries: 1,
@@ -130,21 +134,23 @@ export async function runLiveReleasePipeline(
     },
   );
   input.onStage?.("evidence_fetch_complete");
-  const modelNames = uniqueStrings([
-    ...input.approvedModelNames,
-    ...extractModelNames(`${article.title} ${article.body}`),
-  ]);
+  const articleText = `${article.title} ${article.body}`;
+  const modelNamesApproved = input.approvedModelNames.length > 0;
+  const lookupNames = modelNamesApproved
+    ? withModelAliases(input.approvedModelNames, articleText)
+    : extractModelNames(articleText);
   const evidenceChunks = systemCardResult.documents.flatMap((document) => document.chunks);
   const [benchmarkEvidence, leaderboard] = await Promise.all([
     aggregateBenchmarkEvidence(
       gate.lab ?? input.provider,
-      modelNames,
+      lookupNames,
       article.body,
-      article.canonicalUrl ?? article.finalUrl,
+      article.finalUrl,
       evidenceChunks,
       {
         apiKey: input.artificialAnalysisApiKey,
         timeoutMs: 15_000,
+        modelNamesApproved,
       },
     ),
     fetchAALeaderboard({
@@ -162,7 +168,9 @@ export async function runLiveReleasePipeline(
     kimiTimeoutMs: 60_000,
   });
   const orchestration = await runAgentOrchestration(
-    article.canonicalUrl ?? input.articleUrl,
+    // Not the canonical URL of the page: Qwen names a dead address there, and the
+    // Kimi platform names the blog index.
+    input.articleUrl,
     article,
     systemCardResult,
     benchmarkEvidence,
@@ -172,7 +180,7 @@ export async function runLiveReleasePipeline(
       leaderboard,
       classifierOutput: {
         is_new_model_release: true,
-        model_names: modelNames,
+        model_names: input.approvedModelNames,
         reason: "Candidate was already approved by the live release classifier.",
       },
       onStage: input.onStage,
@@ -188,14 +196,4 @@ export async function runLiveReleasePipeline(
     orchestration,
     tracker,
   };
-}
-
-function uniqueStrings(values: string[]): string[] {
-  const seen = new Set<string>();
-  return values.filter((value) => {
-    const key = value.trim().toLowerCase();
-    if (!key || seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
 }

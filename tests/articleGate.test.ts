@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { evaluateArticleGate } from "../src/lib/radar/articleGate";
+import { evaluateArticleGate, evaluateClassifierEligibility } from "../src/lib/radar/articleGate";
 
 describe("evaluateArticleGate", () => {
   // --- structured checks shape ---
@@ -760,5 +760,32 @@ describe("evaluateArticleGate", () => {
         url: "https://mistral.ai/changelog",
       }),
     ).toMatchObject({ shouldSend: false, reason: "not_dedicated_article" });
+  });
+});
+
+describe("evaluateClassifierEligibility", () => {
+  it.each([
+    ["Mistral", "Voxtral 3", "https://mistral.ai/news/voxtral-3/"],
+    ["Meta Llama", "Introducing Muse Spark 1.1", "https://ai.meta.com/blog/introducing-muse-spark-meta-model-api/"],
+    ["Google Gemini", "Lyria 4: Evolving music generation", "https://deepmind.google/blog/lyria-4/"],
+    ["xAI", "Introducing Grok 4.7", "https://spacexsi.com/news/grok-4-7"],
+    ["Kimi", "Kimi K3.2 Flash", "https://www.kimi.ai/blog/kimi-k3-2-flash"],
+    ["Qwen", "Qwen4-Max", "https://qwen.ai/blog?id=qwen4-max"],
+    ["Z.ai", "Z.ai glm-5.4", "https://docs.z.ai/guides/llm/glm-5.4"],
+    ["DeepSeek", "DeepSeek news261214", "https://api-docs.deepseek.com/news/news261214/"],
+  ])("lets the classifier judge %s: %s", (provider, title, url) => {
+    expect(evaluateClassifierEligibility({ provider, title, url }).eligible).toBe(true);
+  });
+
+  it.each([
+    ["Cohere", "Command B", "https://cohere.com/blog/command-b", "unselected_lab"],
+    ["DeepSeek", "DeepSeek-V5", "https://huggingface.co/deepseek-ai/DeepSeek-V5", "not_official_domain"],
+    ["Google Gemini", "Gemini 5", "https://ai.google.dev/gemini-api/docs/models", "not_official_domain"],
+    ["Qwen", "Qwen", "https://qwen.ai/blog", "not_dedicated_article"],
+    ["ElevenLabs", "Eleven v5", "https://elevenlabs.io/docs/changelog/2026/12/21", "not_dedicated_article"],
+    ["OpenAI", "Hebbia uses GPT-6.3", "https://openai.com/business/customer-stories/hebbia", "not_dedicated_article"],
+    ["NVIDIA Nemotron", "NVIDIA Auto-Ontology", "https://developer.nvidia.com/blog/auto-ontology/", "lab_specific_requirement_failed"],
+  ])("never spends a classifier call on %s: %s at %s", (provider, title, url, reason) => {
+    expect(evaluateClassifierEligibility({ provider, title, url })).toMatchObject({ eligible: false, reason });
   });
 });

@@ -15,6 +15,8 @@ export default defineSchema({
     notify: v.boolean(),
     sourceRole: v.optional(v.string()),
     urlIncludes: v.optional(v.array(v.string())),
+    // Hash of the source list in the code that this row was synced with.
+    registryVersion: v.optional(v.string()),
     nextPollAt: v.number(),
     lastPolledAt: v.optional(v.number()),
     lastSuccessAt: v.optional(v.number()),
@@ -25,6 +27,7 @@ export default defineSchema({
     lastError: v.optional(v.string()),
   }).index("by_source_id", ["sourceId"]).index("by_next_poll", ["enabled", "nextPollAt"]),
 
+  // Not written any more, because nothing reads it. Kept for the existing rows.
   snapshots: defineTable({
     sourceId: v.string(),
     contentHash: v.string(),
@@ -70,12 +73,15 @@ export default defineSchema({
     status: v.string(),
     createdAt: v.number(),
     error: v.optional(v.string()),
+    // The alert is in the chat, also if its message ID is unknown.
+    alertSent: v.optional(v.boolean()),
     telegramMessageId: v.optional(v.number()),
     telegramReplyMessageId: v.optional(v.number()),
   })
     .index("by_created", ["createdAt"])
     .index("by_release_key", ["releaseKey"]),
 
+  // Not written any more, because nothing reads it. Kept for the existing rows.
   pollRuns: defineTable({
     startedAt: v.number(),
     finishedAt: v.optional(v.number()),
@@ -114,6 +120,16 @@ export default defineSchema({
       v.literal("rejected"),
       v.literal("failed"),
     ),
+    // AI classification is a retryable queue. A fetch or provider error must not
+    // lose a release, because a source reports each article as new only once.
+    classificationStatus: v.optional(
+      v.union(v.literal("pending"), v.literal("done"), v.literal("failed")),
+    ),
+    classificationAttemptCount: v.optional(v.number()),
+    classificationNextAttemptAt: v.optional(v.number()),
+    publishedAt: v.optional(v.string()),
+    // Canonical URL of the fetched article, when it differs from the listing.
+    resolvedUrl: v.optional(v.string()),
     // Set to true on the first run so we never send old releases as new
     baseline: v.boolean(),
     // Telegram delivery is a separate retryable outbox. Keeping it separate
@@ -128,6 +144,8 @@ export default defineSchema({
       ),
     ),
     deliveryKey: v.optional(v.string()),
+    // Start of the time limit for the delivery. It never changes.
+    approvedAt: v.optional(v.number()),
     deliveryAttemptCount: v.optional(v.number()),
     deliveryAttemptedAt: v.optional(v.number()),
     deliveryNextAttemptAt: v.optional(v.number()),
@@ -136,7 +154,18 @@ export default defineSchema({
     error: v.optional(v.string()),
   })
     .index("by_canonical_url", ["canonicalArticleUrl"])
+    .index("by_resolved_url", ["resolvedUrl"])
+    .index("by_classification_status", ["classificationStatus"])
+    .index("by_classification_status_and_next_attempt", [
+      "classificationStatus",
+      "classificationNextAttemptAt",
+    ])
     .index("by_lab_discovered", ["lab", "discoveredAt"])
+    .index("by_status_and_delivery_status_and_next_attempt", [
+      "status",
+      "deliveryStatus",
+      "deliveryNextAttemptAt",
+    ])
     .index("by_status", ["status"]),
 
   // Article snapshots (sanitized article body/metadata, separate from source hash snapshots)

@@ -3,7 +3,6 @@ import type { Id } from "./_generated/dataModel";
 import { internalAction } from "./_generated/server";
 import type { ActionCtx } from "./_generated/server";
 import {
-  LiveReleaseRejectedError,
   requireVerifiedV22Pair,
   runLiveReleasePipeline,
   type LiveReleasePipelineResult,
@@ -12,7 +11,15 @@ import {
   buildReleaseNote,
   renderReleaseNoteAsPlainText,
 } from "../src/lib/radar/messages";
+import { isStaleRelease } from "../src/lib/radar/dates";
+import { buildReleaseDeliveryKey } from "../src/lib/radar/deliveryKey";
+import { buildShortReleaseAlert } from "../src/lib/radar/shortAlert";
 import { sendReleasePair } from "../src/lib/radar/telegram";
+
+// Each attempt costs model calls. After the last one a short alert is sent
+// instead, which needs no model.
+const MAX_WRITER_ATTEMPTS = 3;
+const LEGACY_GRACE_MS = 7 * 24 * 60 * 60_000;
 
 type DeliveryProcessResult = {
   attempted: number;
@@ -41,6 +48,21 @@ export const processApprovedReleaseDeliveries = internalAction({
       return { attempted: 0, reason: "no_pending_release" };
     }
 
+    // Each attempt can cost model calls, so an old release is given up. The time
+    // starts with the approval, because an outage can delay that by days.
+    // Rows from before this field get another 7 days, because the version that
+    // wrote them could not send without OpenRouter credit.
+    const approvedAt = candidate.approvedAt ?? candidate.discoveredAt + LEGACY_GRACE_MS;
+    if (isStaleRelease(new Date(approvedAt).toISOString(), Date.now())) {
+      await ctx.runMutation(internal.releases.markCandidateRejected, {
+        id: candidate._id,
+        reason: `Not delivered in time. Last error: ${candidate.deliveryError || "none"}`,
+        now: Date.now(),
+      });
+      await ctx.scheduler.runAfter(0, internal.delivery.processApprovedReleaseDeliveries, {});
+      return { attempted: 0, reason: "too_old" };
+    }
+
     const deliveryKey = candidate.deliveryKey ?? buildReleaseDeliveryKey(
       candidate.provider,
       candidate.modelNames,
@@ -51,6 +73,10 @@ export const processApprovedReleaseDeliveries = internalAction({
       deliveryKey,
       now: Date.now(),
     });
+    // Take the next release at once. The chain ends when none is due.
+    if (claim.claimed || claim.reason === "duplicate") {
+      await ctx.scheduler.runAfter(0, internal.delivery.processApprovedReleaseDeliveries, {});
+    }
     if (!claim.claimed) {
       return { attempted: 0, reason: claim.reason };
     }
@@ -60,13 +86,20 @@ export const processApprovedReleaseDeliveries = internalAction({
       { releaseCandidateId: candidate._id },
     );
 
-    if (!releaseNote) {
+    // A run that was cut off counts too, so this can be above the limit.
+    const attempt = (candidate.deliveryAttemptCount ?? 0) + 1;
+    let writerError = candidate.deliveryError;
+    // The credit can be back since the last try, so a missing credit does not end
+    // the tries. If it is still missing, the short alert follows at once.
+    const lackedCredit = /LLM API error 402/.test(candidate.deliveryError ?? "");
+    if (!releaseNote && (attempt <= MAX_WRITER_ATTEMPTS || lackedCredit)) {
       try {
         const prepared = await runLiveReleasePipeline({
           articleUrl: candidate.canonicalArticleUrl,
           provider: candidate.provider,
           fallbackTitle: candidate.title,
           fallbackSummary: candidate.summary,
+          publishedAt: candidate.publishedAt,
           approvedModelNames: candidate.modelNames,
           deepseekApiKey: process.env.DEEPSEEK_API_KEY,
           openrouterApiKey: process.env.OPENROUTER_API_KEY,
@@ -126,64 +159,55 @@ export const processApprovedReleaseDeliveries = internalAction({
           );
         });
       } catch (error) {
-        const detail = error instanceof Error ? error.message : String(error);
-        await ctx.runMutation(internal.releases.finishCandidateDelivery, {
-          id: candidate._id,
-          receiptId: claim.receiptId,
-          status: "failed",
-          error: detail,
-          now: Date.now(),
-        });
-        if (error instanceof LiveReleaseRejectedError) {
-          await ctx.runMutation(internal.releases.markCandidateRejected, {
+        writerError = error instanceof Error ? error.message : String(error);
+        // The writer is an LLM and services recover, so try again first.
+        if (attempt < MAX_WRITER_ATTEMPTS) {
+          await ctx.runMutation(internal.releases.finishCandidateDelivery, {
             id: candidate._id,
-            reason: detail,
+            receiptId: claim.receiptId,
+            status: "failed",
+            error: writerError,
             now: Date.now(),
           });
+          return { attempted: 1, reason: "preparation_failed", error: writerError };
         }
-        return { attempted: 1, reason: "preparation_failed", error: detail };
       }
     }
 
-    if (
-      releaseNote.verifierStatus !== "verified" ||
-      !releaseNote.telegramReplyMessage
-    ) {
-      const detail =
-        "Stored release note is not a verified v2.2 two-message result; refusing legacy one-card delivery.";
-      await ctx.runMutation(internal.releases.finishCandidateDelivery, {
-        id: candidate._id,
-        receiptId: claim.receiptId,
-        status: "failed",
-        error: detail,
-        now: Date.now(),
-      });
-      await ctx.runMutation(internal.releases.markCandidateRejected, {
-        id: candidate._id,
-        reason: detail,
-        now: Date.now(),
-      });
-      return { attempted: 1, reason: "invalid_stored_note", error: detail };
-    }
-
+    // Never send an unverified summary, but never drop a confirmed release either.
+    const summary =
+      releaseNote?.verifierStatus === "verified" && releaseNote.telegramReplyMessage
+        ? { alert: releaseNote.telegramMessage, reply: releaseNote.telegramReplyMessage }
+        : null;
     const sent = await sendReleasePair(
-      releaseNote.telegramMessage,
-      releaseNote.telegramReplyMessage,
+      summary?.alert ?? buildShortReleaseAlert({ ...candidate, error: writerError }),
+      summary?.reply ?? null,
+      fetch,
+      {
+        sentAlert: claim.sentAlert,
+        // Saved before the reply, so that a run that dies in between does not
+        // send the alert again.
+        onAlertSent: ({ messageId }) =>
+          ctx.runMutation(internal.releases.saveSentAlert, { receiptId: claim.receiptId, messageId }),
+      },
     );
     await ctx.runMutation(internal.releases.finishCandidateDelivery, {
       id: candidate._id,
       receiptId: claim.receiptId,
       status: sent.ok ? "sent" : "failed",
-      error: sent.message1.error ?? sent.message2?.error,
+      error:
+        sent.message1.error ??
+        sent.message2?.error ??
+        (summary ? undefined : `Sent without a summary. ${writerError || "No verified summary."}`),
       telegramMessageId: sent.message1.messageId,
       telegramReplyMessageId: sent.message2?.messageId,
-      releaseNoteId: releaseNote._id,
+      releaseNoteId: summary ? releaseNote?._id : undefined,
       now: Date.now(),
     });
 
     return {
       attempted: 1,
-      reason: sent.ok ? "sent" : "telegram_failed",
+      reason: !sent.ok ? "telegram_failed" : summary ? "sent" : "sent_short",
       messageId: sent.message1.messageId,
       replyMessageId: sent.message2?.messageId,
     };
@@ -264,43 +288,4 @@ async function persistLivePipelineEvidence(
 function readCostCap(): number {
   const configured = Number(process.env.MODEL_RELEASES_MAX_COST_USD ?? "1");
   return Number.isFinite(configured) && configured > 0 ? configured : 1;
-}
-
-function buildReleaseDeliveryKey(
-  provider: string,
-  modelNames: string[],
-  title: string,
-): string {
-  const normalizedProvider = normalizeDeliveryPart(provider);
-  const genericNames = new Set([
-    normalizedProvider,
-    "gemini",
-    "qwen",
-    "claude",
-    "gpt",
-  ]);
-  const models = uniqueStrings(modelNames)
-    .map(normalizeDeliveryPart)
-    .filter((name) => name && !genericNames.has(name))
-    .sort();
-  const identity =
-    models.length > 0 ? models.join("|") : normalizeDeliveryPart(title);
-  return `${normalizedProvider}:${identity}`;
-}
-
-function normalizeDeliveryPart(value: string): string {
-  return value
-    .toLowerCase()
-    .replace(/[^a-z0-9.]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-}
-
-function uniqueStrings(values: string[]): string[] {
-  const seen = new Set<string>();
-  return values.filter((value) => {
-    const key = value.trim().toLowerCase();
-    if (!key || seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
 }

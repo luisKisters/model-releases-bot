@@ -1,8 +1,10 @@
+<p align="center"><img src="assets/icon.svg" width="96" height="96" alt="Model Release Radar icon"></p>
+
 # Model Release Radar
 
 A Next.js + Convex app that watches selected AI labs and sends Telegram alerts for verified model releases.
 
-Only official dedicated model-release articles pass the gate. Discovery feeds, docs, changelogs, catalogs, and benchmark pages can provide evidence but cannot trigger a send on their own.
+A release is sent only when it has an official page of its own from a selected lab and the AI classifier confirms that the page releases a new model of that lab.
 
 ## Selected Labs And Rejection Policy
 
@@ -15,8 +17,13 @@ Only official dedicated model-release articles pass the gate. Discovery feeds, d
 | Google Gemini / DeepMind | Official Google, DeepMind, or Google Developers blog article for a Gemini/DeepMind model release |
 | Mistral | Official Mistral news/article page for a new model release |
 | DeepSeek | Official DeepSeek API docs/news article for a new model release |
-| Meta / Llama | Official AI at Meta blog article for a Llama model release |
+| Meta | Official AI at Meta blog article for a new model release, for example Llama or Muse |
 | xAI | Official xAI news article for a Grok model release |
+| Qwen | Official qwen.ai blog article |
+| Kimi / Moonshot | Official Kimi blog article |
+| Z.ai | Official Z.ai model guide page for a new GLM model |
+| MiniMax | Official MiniMax blog or news article |
+| Xiaomi MiMo | Entry in the official MiMo model release log |
 | NVIDIA Nemotron | Official Nemotron-specific release article only |
 | Deepgram | Official dedicated Deepgram model release article |
 | ElevenLabs | Official dedicated ElevenLabs model release article |
@@ -24,18 +31,26 @@ Only official dedicated model-release articles pass the gate. Discovery feeds, d
 
 ### Always Rejected (Never Sendable)
 
-- Cohere, Qwen, Kimi/Moonshot, Z.ai, MiniMax, Xiaomi MiMo — not monitored labs
+- Cohere — not a monitored lab
+- Posts about another lab's model, for example a cloud launch of a third-party model
+- Articles that are more than 7 days old when the bot first sees them
 - Generic Hugging Face updates (e.g. `deepseek-ai/DeepSeek-V4-Pro-DSpark updated ...`) — discovery evidence only
 - OpenRouter catalog pages — discovery evidence only
 - Broad NVIDIA hardware/platform/inference posts — must be Nemotron-specific
 - AI Studio model docs, OpenRouter Gemini pages — not an official blog article
 - Changelog-only pages, docs-index-only pages, catalog-row-only pages, benchmark-only pages, social posts, third-party articles
 
-Kimi K2 is used through OpenRouter as the final-message writer. It is not a monitored lab.
+Kimi K2 is also used through OpenRouter as the final-message writer.
 
 ### Source Discovery Behavior
 
-Discovery sources (changelogs, feeds, model-card repos, release collections) can surface a candidate URL. That candidate URL is then re-evaluated through the article gate. A discovery source that passes a non-article URL will be rejected at the gate. `notify=false` on a source means it is discovery-only; the bot still fetches it and follows candidate links.
+1. **Poll.** Every source is read for links to official articles. A page counts as changed only if its list of articles changed. A source that returns no articles counts as failed, so a broken page or feed is visible on the dashboard and raises the source failure alert after 10 failures.
+2. **Eligibility.** `evaluateClassifierEligibility()` checks facts about the URL only: selected lab, official domain, dedicated page. It does not judge the wording.
+3. **Age.** Articles that are older than 7 days when the bot finds them are skipped. The later one of the feed date and the date on the page counts, because labs also publish with an old date. After a pause of more than 3 days, articles without a date are skipped too, so a restart does not send old releases. The first poll after a change of a parser or source URL follows the same rule. The first poll of a new source only stores its articles and sends nothing.
+4. **Classification.** The AI classifier reads the article and decides if it is a new release. This is a queue in `releaseCandidates`. A fetch or provider error is retried with growing delays for about 7 days. An article that was found in time stays current while it waits, so an outage of up to 7 days delays a release but does not lose it. A longer outage does.
+5. **Delivery.** Approved releases go to the evidence, writer, and verifier pipeline. A failed summary is tried 3 times, about 15 minutes in total. After that, a short alert with the lab, the model and the link is sent. It needs no model, so it also arrives if a provider has no credit. Telegram errors are retried for up to 7 days after the approval. A run that was cut off is taken over after 15 minutes.
+
+The classifier and the summary stages use the DeepSeek model in `DEFAULT_DEEPSEEK_MODEL` (`src/lib/radar/llm.ts`). If classification errors pile up, check first that DeepSeek still serves this model.
 
 ## Setup
 
@@ -71,6 +86,15 @@ awk -F= '/^TELEGRAM_CHAT_ID=/{print substr($0, index($0, "=")+1)}' .env.local | 
 awk -F= '/^DEEPSEEK_API_KEY=/{print substr($0, index($0, "=")+1)}' .env.local | npx convex env set DEEPSEEK_API_KEY
 awk -F= '/^OPENROUTER_API_KEY=/{print substr($0, index($0, "=")+1)}' .env.local | npx convex env set OPENROUTER_API_KEY
 awk -F= '/^OPENROUTER_KIMI_MODEL=/{print substr($0, index($0, "=")+1)}' .env.local | npx convex env set OPENROUTER_KIMI_MODEL
+awk -F= '/^DASHBOARD_PASSWORD=/{print substr($0, index($0, "=")+1)}' .env.local | npx convex env set DASHBOARD_PASSWORD
+```
+
+These commands write to your development deployment. A deploy does not copy the variables, so run them again with `--prod` at the end for production. Without `DASHBOARD_PASSWORD` there, the production dashboard stays locked.
+
+The bot sends nothing until you allow it. When you are ready for real Telegram messages, turn them on in production:
+
+```bash
+npx convex env set RADAR_TELEGRAM_SEND_ENABLED true --prod
 ```
 
 ### 5. Browser Dependencies (Playwright)
@@ -110,7 +134,7 @@ npm run telegram:test
 npm run dev
 ```
 
-Convex schedules a polling cron every 5 minutes via `convex/crons.ts`.
+Convex schedules a polling cron every 5 minutes via `convex/crons.ts`. Feeds are read every 5 minutes, pages every 15 and Qwen every 60. The same run starts classification and delivery when something is due.
 
 ## Environment Variables
 
@@ -130,6 +154,7 @@ All required variables are documented in `.env.example` without real values.
 | `ARTIFICIAL_ANALYSIS_API_KEY` | No | Artificial Analysis API key; drives the leaderboard rank/neighbor/pricing data used in the Telegram message's Benchmarks section |
 | `MODEL_RELEASES_MAX_COST_USD` | No | Per-run cost cap in USD; default `1.00` |
 | `RADAR_BROWSER_ENABLED` | No | Set `true` to enable Playwright browser; default `false` |
+| `DASHBOARD_PASSWORD` | For dashboard | Password of the dashboard, at least 16 characters. Without it, the dashboard stays locked |
 
 ## CI And Production Deploys
 
@@ -152,6 +177,8 @@ Required GitHub repository secrets:
 | --- | --- |
 | `CONVEX_DEPLOY_KEY` | Deploys the production Convex backend |
 
+To go back to an older version, revert the code but keep `convex/schema.ts`. The older schema does not know the fields that are already stored, so Convex would refuse the deploy.
+
 To immediately stop stale Telegram sends from any old Convex deployment, remove the Telegram environment variables from the production deployment:
 
 ```bash
@@ -160,6 +187,16 @@ npx convex env remove TELEGRAM_CHAT_ID --prod
 ```
 
 ## Cost Model
+
+### Convex
+
+A poll run without news is 3 function calls and 16 to 62 KB of database traffic, so the jobs need about 26,000 calls and 0.3 GB a month. To keep it that way:
+
+- Do not write rows that did not change, and do not store anything that nothing reads.
+- The dashboard has one query for the sources, which change with every poll, and one for everything else.
+- Start work with `ctx.scheduler` when it is due. Do not add a second cron for it.
+
+### Models
 
 The bot uses two LLM providers:
 

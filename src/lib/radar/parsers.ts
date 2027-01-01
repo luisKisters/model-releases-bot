@@ -1,9 +1,11 @@
 import type { ParsedSignal, SourceConfig } from "./types";
-import { evaluateArticleGate } from "./articleGate";
+import { evaluateArticleGate, isOfficialUrlForProvider } from "./articleGate";
+import { findDateInText, toIsoDate } from "./dates";
 import { stableFingerprint } from "./hash";
 import { decodeEntities, extractModelNames, normalizeWhitespace, stripTags } from "./text";
 
-const MAX_ITEMS = 24;
+const MAX_ITEMS = 60;
+const MAX_SITEMAP_ITEMS = 200;
 
 export function parseSourceContent(source: SourceConfig, raw: string): ParsedSignal[] {
   if (source.parser === "huggingfaceOrg") {
@@ -22,6 +24,10 @@ export function parseSourceContent(source: SourceConfig, raw: string): ParsedSig
     return parseSitemap(source, raw);
   }
 
+  if (source.parser === "qwenBlogApi") {
+    return parseQwenBlogApi(source, raw);
+  }
+
   return parseMarkdownOrHtml(source, raw);
 }
 
@@ -30,6 +36,7 @@ function signalFromParts(
   title: string,
   url: string | undefined,
   summary?: string,
+  publishedAt?: string,
 ): ParsedSignal {
   const cleanedTitle = normalizeWhitespace(title).slice(0, 220) || `${source.label} changed`;
   const cleanedSummary = summary ? normalizeWhitespace(summary).slice(0, 500) : undefined;
@@ -47,6 +54,7 @@ function signalFromParts(
     url: url || source.url,
     summary: cleanedSummary,
     modelNames,
+    ...(publishedAt ? { publishedAt } : {}),
     fingerprint: stableFingerprint([source.provider, source.sourceId, cleanedTitle, url || source.url]),
     confidence: source.confidence,
     signalType: source.signalType,
@@ -60,13 +68,51 @@ function parseRssAtom(source: SourceConfig, raw: string): ParsedSignal[] {
     ...raw.matchAll(/<entry\b[\s\S]*?<\/entry>/gi),
   ].map((match) => match[0]);
 
-  return blocks.slice(0, MAX_ITEMS).map((block) => {
+  const signals = blocks.map((block) => {
     const title = tagText(block, "title") || tagText(block, "id") || source.label;
-    const link = tagText(block, "link") || attrText(block, "link", "href");
+    // Only release-log entries keep a fragment, see extractReleaseLogEntries.
+    const link = (tagText(block, "link") || attrText(block, "link", "href"))?.replace(/#.*$/, "");
     const summary = tagText(block, "description") || tagText(block, "summary") || tagText(block, "content");
+    // <updated> is an edit date. It would make an old article look new.
+    const publishedAt = toIsoDate(
+      tagText(block, "pubDate") ?? tagText(block, "published") ?? tagText(block, "dc:date"),
+    );
 
-    return signalFromParts(source, title, link, summary ? stripTags(summary) : undefined);
+    return signalFromParts(source, title, link, summary ? stripTags(summary) : undefined, publishedAt);
   });
+
+  return newestItems(signals);
+}
+
+// The qwen.ai blog is rendered in the browser, so its HTML holds no articles.
+// This is the JSON endpoint that the blog itself reads.
+function parseQwenBlogApi(source: SourceConfig, raw: string): ParsedSignal[] {
+  const payload = JSON.parse(raw) as { data?: { articles?: Array<Record<string, unknown>> } };
+
+  const signals = (payload.data?.articles ?? []).flatMap((article) => {
+    if (typeof article.title !== "string" || typeof article.path !== "string") return [];
+    const extra = (article.extra ?? {}) as Record<string, unknown>;
+    return signalFromParts(
+      source,
+      article.title,
+      `https://qwen.ai/blog?id=${encodeURIComponent(article.path)}`,
+      typeof extra.introduction === "string" ? extra.introduction : undefined,
+      typeof extra.date === "string" ? toIsoDate(extra.date) : undefined,
+    );
+  });
+
+  return newestItems(signals);
+}
+
+/** The newest dated items and the first undated ones. Neither kind can push out the other. */
+function newestItems(signals: ParsedSignal[]): ParsedSignal[] {
+  const undated = signals.filter((signal) => !signal.publishedAt);
+  const dated = signals
+    .filter((signal) => signal.publishedAt)
+    .sort((left, right) => right.publishedAt!.localeCompare(left.publishedAt!));
+  const undatedLimit = Math.max(MAX_ITEMS / 2, MAX_ITEMS - dated.length);
+  const kept = undated.slice(0, undatedLimit);
+  return [...dated.slice(0, MAX_ITEMS - kept.length), ...kept];
 }
 
 function parseHuggingFace(source: SourceConfig, raw: string): ParsedSignal[] {
@@ -114,102 +160,102 @@ function parseSitemap(source: SourceConfig, raw: string): ParsedSignal[] {
       return typeof loc === "string" &&
         (includes.length === 0 || includes.some((part) => loc.includes(part)));
     })
-    .slice(0, MAX_ITEMS)
-    .map(({ loc, lastmod }) => signalFromParts(source, sitemapTitle(source.provider, loc, lastmod), loc));
+    // Sitemaps are often sorted by path, so a small cap would drop new pages.
+    .sort((left, right) => (right.lastmod ?? "").localeCompare(left.lastmod ?? ""))
+    .slice(0, MAX_SITEMAP_ITEMS)
+    // lastmod is an edit date, not a release date. It is not used as publishedAt.
+    .map(({ loc }) => signalFromParts(source, sitemapTitle(source.provider, loc), loc));
 }
 
-function parseMarkdownOrHtml(source: SourceConfig, raw: string): ParsedSignal[] {
-  // For HTML listing pages, prefer extracting individual article links over heading+listing-URL pairs.
-  const articleLinks = extractHtmlArticleLinks(source, raw);
-  if (articleLinks.length > 0) {
-    return articleLinks;
+function parseMarkdownOrHtml(source: SourceConfig, rawText: string): ParsedSignal[] {
+  // Inline scripts can be megabytes long and never hold a listing link.
+  const raw = rawText.replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, " ");
+  const logEntries = extractReleaseLogEntries(source, raw);
+  if (logEntries.length > 0) {
+    return logEntries;
   }
 
-  const headingMatches = [
-    ...raw.matchAll(/^#{1,3}\s+(.+)$/gm),
-    ...raw.matchAll(/<h[1-3][^>]*>([\s\S]*?)<\/h[1-3]>/gi),
-    ...raw.matchAll(/<title[^>]*>([\s\S]*?)<\/title>/gi),
-  ];
-
-  const candidates = headingMatches
-    .map((match) => stripTags(match[1] ?? ""))
-    .filter(Boolean)
-    .filter((line) => looksReleaseRelevant(line));
-
-  if (candidates.length === 0) {
-    const text = stripTags(raw);
-    const lines = text
-      .split(/(?<=[.!?])\s+|\n+/)
-      .map((line) => normalizeWhitespace(line))
-      .filter((line) => line.length >= 12 && looksReleaseRelevant(line));
-
-    candidates.push(...lines);
-  }
-
-  if (candidates.length === 0) {
-    return [signalFromParts(source, `${source.label} changed`, source.url)];
-  }
-
-  return unique(candidates)
-    .slice(0, MAX_ITEMS)
-    .map((title) => signalFromParts(source, decodeEntities(title), source.url));
+  // An empty result is reported as a source failure by the poller. A made-up
+  // "page changed" item here would hide a broken source.
+  return extractArticleLinks(source, raw);
 }
 
-// Extract individual article links from an HTML listing page (e.g. /news, /blog).
-// Returns an empty array if no release-relevant links with same-origin article URLs are found.
-function extractHtmlArticleLinks(source: SourceConfig, raw: string): ParsedSignal[] {
-  let baseHostname: string;
-  let basePathname: string;
-  try {
-    const base = new URL(source.url);
-    baseHostname = base.hostname;
-    basePathname = base.pathname;
-  } catch {
-    return [];
+// Release logs keep every release on one page under dated headings, for example
+// "2026-09-22 MiMo-V2.6 Series Release". Each entry needs its own URL, because
+// candidates are deduplicated by URL.
+function extractReleaseLogEntries(source: SourceConfig, raw: string): ParsedSignal[] {
+  const entries: ParsedSignal[] = [];
+
+  for (const match of raw.matchAll(/<h([2-4])\b([^>]*)>([\s\S]*?)<\/h\1>/gi)) {
+    const id = match[2]?.match(/\bid=["']([^"']+)["']/i)?.[1];
+    const title = stripTags(match[3] ?? "");
+    if (!id || !/^\d{4}-\d{2}-\d{2}\s+\S/.test(title)) continue;
+
+    const url = new URL(source.url);
+    url.hash = id;
+    entries.push(signalFromParts(source, title, url.href, undefined, findDateInText(title)));
   }
 
-  const seen = new Set<string>();
-  const results: ParsedSignal[] = [];
+  return entries.slice(0, MAX_ITEMS);
+}
 
-  for (const match of raw.matchAll(/<a[^>]+href=["']([^"'#]+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
-    const href = match[1] ? decodeEntities(match[1]).trim() : undefined;
-    const linkText = decodeEntities(stripTags(match[2] ?? "")).trim();
+function extractArticleLinks(source: SourceConfig, raw: string): ParsedSignal[] {
+  const listingPath = new URL(source.url).pathname.replace(/\/$/, "");
+  const htmlLinks = [...raw.matchAll(/<a\b[^>]*?\shref=["']([^"'#]+)["'][^>]*>([\s\S]*?)<\/a>/gi)]
+    .map((match) => ({ rawHref: match[1], rawText: match[2] }));
+  // The length limits keep this pattern linear on long lines.
+  const links = htmlLinks.length > 0
+    ? htmlLinks
+    : [...raw.matchAll(/\[([^\]\n]{1,300})\]\((https?:\/\/[^)\s]{1,500})\)/g)]
+        .map((match) => ({ rawHref: match[2], rawText: match[1] }));
+  const titlesByUrl = new Map<string, string>();
 
-    if (!href || !linkText || !looksReleaseRelevant(linkText)) continue;
+  for (const { rawHref, rawText } of links) {
+    const href = decodeEntities(rawHref ?? "").trim();
+    const linkText = stripTags(rawText ?? "");
+    if (!href || !linkText) continue;
 
-    let fullUrl: string;
-    let articlePathname: string;
+    let url: URL;
     try {
-      const parsed = new URL(href, source.url);
-      if (parsed.hostname !== baseHostname) continue;
-      articlePathname = parsed.pathname;
-      fullUrl = parsed.href;
+      url = new URL(href, source.url);
     } catch {
       continue;
     }
 
-    // Skip if same path as the listing page or a known index path
-    if (articlePathname === basePathname) continue;
-    if (/^\/?$|^\/news\/?$|^\/blog\/?$|\/feed|\/rss/.test(articlePathname)) continue;
-    if (isUtilityPath(articlePathname)) continue;
+    url.hash = "";
 
-    if (seen.has(fullUrl)) continue;
-    seen.add(fullUrl);
+    // A lab can link from one official domain to another, for example x.ai to
+    // spacexsi.com, so compare against the lab's domains and not the listing's.
+    if (!isOfficialUrlForProvider(source.provider, url.href)) continue;
+    if (url.pathname.replace(/\/$/, "") === listingPath) continue;
+    if (/^\/?$|^\/news\/?$|^\/blog\/?$|\/feed|\/rss/.test(url.pathname)) continue;
+    if (TAXONOMY_PATH.test(url.pathname) || isUtilityPath(url.pathname)) continue;
+    // New model families have names that no keyword list knows. Trust the
+    // article path first, and use keywords only for links outside of it.
+    if (!ARTICLE_PATH.test(url.pathname) && !looksReleaseRelevant(linkText)) continue;
 
-    results.push(signalFromParts(source, linkText, fullUrl));
-    if (results.length >= MAX_ITEMS) break;
+    // Cards often link the same article several times, for example as
+    // "FEATURED", as its headline and as "Learn more". Keep the longest text.
+    if (linkText.length > (titlesByUrl.get(url.href)?.length ?? 0)) {
+      titlesByUrl.set(url.href, linkText);
+    }
   }
 
-  return results;
+  return [...titlesByUrl]
+    .slice(0, MAX_ITEMS)
+    .map(([url, title]) => signalFromParts(source, title, url, undefined, findDateInText(title)));
 }
 
+const ARTICLE_PATH = /\/(?:news|blog|research|index|learn|posts?|resources|engineering)\/[^/]+/i;
+const TAXONOMY_PATH = /\/(?:category|categories|tags?|authors?|topics?|page)(?:\/|$)/i;
+
 function isUtilityPath(pathname: string): boolean {
-  return /^\/(?:products?|features?|membership|pricing|help|showcases?|capabilities|user|agent(?:s)?|websites?|docs|slides|sheets)(?:\/|$)/i.test(
+  return /^\/(?:products?|features?|membership|pricing|help|showcases?|capabilities|user|agent(?:s)?|websites?|docs|slides|sheets|models|audio|academy|code|business|use-cases)(?:\/|$)/i.test(
     pathname,
   );
 }
 
-function sitemapTitle(provider: string, loc: string, lastmod?: string): string {
+function sitemapTitle(provider: string, loc: string): string {
   let slug = "page";
   try {
     const pathname = new URL(loc).pathname;
@@ -219,7 +265,7 @@ function sitemapTitle(provider: string, loc: string, lastmod?: string): string {
     // Keep fallback slug.
   }
   const readableSlug = decodeURIComponent(slug).replace(/_+/g, "-");
-  return `${provider} ${readableSlug} page changed ${lastmod ?? ""}`;
+  return `${provider} ${readableSlug}`;
 }
 
 function looksReleaseRelevant(value: string): boolean {
@@ -236,16 +282,4 @@ function tagText(block: string, tag: string): string | undefined {
 function attrText(block: string, tag: string, attr: string): string | undefined {
   const match = block.match(new RegExp(`<${tag}\\b[^>]*\\s${attr}=["']([^"']+)["'][^>]*>`, "i"));
   return match?.[1] ? decodeEntities(match[1]) : undefined;
-}
-
-function unique(values: string[]): string[] {
-  const seen = new Set<string>();
-  return values.filter((value) => {
-    const key = value.toLowerCase();
-    if (seen.has(key)) {
-      return false;
-    }
-    seen.add(key);
-    return true;
-  });
 }

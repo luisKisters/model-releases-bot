@@ -4,7 +4,9 @@ import type { FetchImpl } from "./fetching";
 
 export const DEEPSEEK_BASE_URL = "https://api.deepseek.com/v1";
 export const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
-export const DEFAULT_DEEPSEEK_MODEL = "deepseek-chat";
+// DeepSeek keeps this alias on its current Flash model. The former default,
+// "deepseek-chat", still answered on 2026-12-27, but DeepSeek announced its end.
+export const DEFAULT_DEEPSEEK_MODEL = "deepseek-flash";
 export const DEFAULT_KIMI_MODEL = "moonshotai/kimi-k2.6";
 
 // --- LLM Roles ---
@@ -40,13 +42,14 @@ export type ModelPricing = {
   lastVerifiedDate: string;
 };
 
+// Peak rates. Off-peak calls cost half, so the cost cap errs on the safe side.
 export const DEEPSEEK_PRICING: ModelPricing = {
-  inputPerMillion: 0.27,
-  outputPerMillion: 1.10,
-  cacheHitInputPerMillion: 0.07,
+  inputPerMillion: 0.3,
+  outputPerMillion: 1.2,
+  cacheHitInputPerMillion: 0.006,
   currency: "USD",
   sourceUrl: "https://api-docs.deepseek.com/quick_start/pricing",
-  lastVerifiedDate: "2026-07-01",
+  lastVerifiedDate: "2026-12-27",
 };
 
 export const OPENROUTER_KIMI_PRICING: ModelPricing = {
@@ -225,6 +228,9 @@ export async function callOpenAICompatible(
         ...(role === "final_writer"
           ? { reasoning: { effort: "none" } }
           : {}),
+        // DeepSeek also thinks by default. That can use up max_tokens before
+        // the JSON answer starts.
+        ...(DEEPSEEK_ROLES.has(role) ? { thinking: { type: "disabled" } } : {}),
       }),
     });
 

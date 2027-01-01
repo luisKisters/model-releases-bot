@@ -4,7 +4,8 @@ export type SourceParser =
   | "html"
   | "sitemap"
   | "huggingfaceOrg"
-  | "jsonCatalog";
+  | "jsonCatalog"
+  | "qwenBlogApi";
 
 export type SignalConfidence =
   | "official"
@@ -67,6 +68,8 @@ export type ParsedSignal = {
   url?: string;
   summary?: string;
   modelNames: string[];
+  /** ISO date from the feed or listing. Absent when the source shows no date. */
+  publishedAt?: string;
   fingerprint: string;
   confidence: SignalConfidence;
   signalType: SignalType;
@@ -147,6 +150,8 @@ export type ExtractedArticle = {
   publishedAt: string | null;
   updatedAt: string | null;
   body: string | null;
+  /** The start of the body with its line breaks, to find a date line. */
+  bodyStart?: string;
   headings: string[];
   outboundLinks: string[];
   images: ImageAsset[];

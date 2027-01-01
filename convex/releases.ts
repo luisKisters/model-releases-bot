@@ -3,7 +3,10 @@ import {
   internalMutation,
   internalQuery,
 } from "./_generated/server";
+import type { MutationCtx, QueryCtx } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
+import { isStaleRelease } from "../src/lib/radar/dates";
+import { canonicalDeliveryKey } from "../src/lib/radar/deliveryKey";
 
 // ─── Validators ───────────────────────────────────────────────────────────────
 
@@ -125,45 +128,41 @@ export const getPendingCandidates = internalQuery({
   },
 });
 
+/** Approved releases that wait for Telegram and may be tried now, newest first. */
+export async function findDueDeliveries(ctx: QueryCtx, now: number) {
+  const due = await Promise.all(
+    (["pending", "verified"] as const).flatMap((status) =>
+      // "sending" is due only after its lease, so only if that run has died.
+      (["pending", "failed", "sending"] as const).map((deliveryStatus) =>
+        ctx.db
+          .query("releaseCandidates")
+          .withIndex("by_status_and_delivery_status_and_next_attempt", (q) =>
+            q.eq("status", status).eq("deliveryStatus", deliveryStatus).lte("deliveryNextAttemptAt", now),
+          )
+          .take(10),
+      ),
+    ),
+  );
+  return due
+    .flat()
+    .filter((candidate) => candidate.gateResult.shouldSend && !candidate.baseline)
+    .sort((left, right) => right._creationTime - left._creationTime);
+}
+
+export async function hasDueClassification(ctx: QueryCtx, now: number): Promise<boolean> {
+  const next = await ctx.db
+    .query("releaseCandidates")
+    .withIndex("by_classification_status_and_next_attempt", (q) =>
+      q.eq("classificationStatus", "pending").lte("classificationNextAttemptAt", now),
+    )
+    .first();
+  return next !== null;
+}
+
 export const getPendingApprovedDeliveries = internalQuery({
   args: { now: v.number(), limit: v.number() },
-  handler: async (ctx, args) => {
-    const [pending, verified] = await Promise.all([
-      ctx.db
-        .query("releaseCandidates")
-        .withIndex("by_status", (q) => q.eq("status", "pending"))
-        .order("desc")
-        .take(100),
-      ctx.db
-        .query("releaseCandidates")
-        .withIndex("by_status", (q) => q.eq("status", "verified"))
-        .order("desc")
-        .take(100),
-    ]);
-    const candidates = [...pending, ...verified].sort(
-      (left, right) => right._creationTime - left._creationTime,
-    );
-
-    const due = candidates
-      .filter((candidate) =>
-        candidate.gateResult.shouldSend &&
-        !candidate.baseline &&
-        (candidate.deliveryStatus === "pending" || candidate.deliveryStatus === "failed") &&
-        (candidate.deliveryNextAttemptAt ?? 0) <= args.now,
-      )
-      .slice(0, Math.max(0, Math.min(args.limit, 25)));
-
-    return await Promise.all(due.map(async (candidate) => {
-      const source = await ctx.db
-        .query("sources")
-        .withIndex("by_source_id", (q) => q.eq("sourceId", candidate.sourceId))
-        .unique();
-      return {
-        ...candidate,
-        sourceLabel: source?.label ?? candidate.sourceId,
-      };
-    }));
-  },
+  handler: async (ctx, args) =>
+    (await findDueDeliveries(ctx, args.now)).slice(0, Math.max(0, Math.min(args.limit, 25))),
 });
 
 export const getCandidateById = internalQuery({
@@ -250,6 +249,194 @@ export const createOrSkipCandidate = internalMutation({
   },
 });
 
+export const recordDiscoveredArticles = internalMutation({
+  args: {
+    provider: v.string(),
+    sourceId: v.string(),
+    sourceUrl: v.string(),
+    now: v.number(),
+    articles: v.array(
+      v.object({
+        url: v.string(),
+        lab: v.string(),
+        title: v.string(),
+        summary: v.optional(v.string()),
+        modelNames: v.array(v.string()),
+        publishedAt: v.optional(v.string()),
+        // Null queues the article for classification.
+        skipReason: v.union(v.string(), v.null()),
+        baseline: v.boolean(),
+      }),
+    ),
+  },
+  handler: async (ctx, args) => {
+    let queued = 0;
+    for (const article of args.articles) {
+      if ((await findCandidatesByAnyUrl(ctx, article.url)).length > 0) continue;
+
+      const queue = article.skipReason === null;
+      await ctx.db.insert("releaseCandidates", {
+        canonicalArticleUrl: article.url,
+        lab: article.lab,
+        provider: args.provider,
+        sourceId: args.sourceId,
+        sourceUrl: args.sourceUrl,
+        title: article.title,
+        summary: article.summary,
+        discoveredAt: args.now,
+        modelNames: article.modelNames,
+        publishedAt: article.publishedAt,
+        gateResult: {
+          shouldSend: false,
+          reasons: [article.skipReason ?? "awaiting_classification"],
+        },
+        status: queue ? "pending" : "rejected",
+        baseline: article.baseline,
+        deliveryAttemptCount: 0,
+        ...(queue
+          ? {
+              classificationStatus: "pending" as const,
+              classificationAttemptCount: 0,
+              classificationNextAttemptAt: args.now,
+            }
+          : {}),
+      });
+      if (queue) queued += 1;
+    }
+    return { queued };
+  },
+});
+
+// With the growing delays below, this is about 7 days, the same time for which
+// isStaleRelease keeps a waiting article current. A shorter limit would lose every release of a longer outage.
+const MAX_CLASSIFICATION_ATTEMPTS = 35;
+const CLASSIFICATION_LEASE_MS = 10 * 60_000;
+// Longer than an action can run. After it, a delivery that still says "sending"
+// was cut off, and another run may take it over.
+const DELIVERY_LEASE_MS = 15 * 60_000;
+
+export const claimPendingClassifications = internalMutation({
+  args: { now: v.number(), limit: v.number() },
+  handler: async (ctx, args) => {
+    const due = await ctx.db
+      .query("releaseCandidates")
+      .withIndex("by_classification_status_and_next_attempt", (q) =>
+        q.eq("classificationStatus", "pending").lte("classificationNextAttemptAt", args.now),
+      )
+      .take(Math.max(0, Math.min(args.limit, 25)));
+
+    const claimed = [];
+    for (const candidate of due) {
+      // A run that dies does not report its failure, so count its attempt here.
+      if ((candidate.classificationAttemptCount ?? 0) >= MAX_CLASSIFICATION_ATTEMPTS) {
+        await ctx.db.patch(candidate._id, {
+          classificationStatus: "failed",
+          classificationNextAttemptAt: undefined,
+          status: "failed",
+          error: "The classification was cut off too often.",
+          processedAt: args.now,
+        });
+        continue;
+      }
+      claimed.push(candidate);
+      // The lease keeps overlapping runs apart. If this run dies, the
+      // candidate becomes due again by itself.
+      await ctx.db.patch(candidate._id, {
+        classificationAttemptCount: (candidate.classificationAttemptCount ?? 0) + 1,
+        classificationNextAttemptAt: args.now + CLASSIFICATION_LEASE_MS,
+      });
+    }
+    return claimed;
+  },
+});
+
+export const finishClassification = internalMutation({
+  args: {
+    id: v.id("releaseCandidates"),
+    approved: v.boolean(),
+    reason: v.string(),
+    modelNames: v.array(v.string()),
+    deliveryKey: v.string(),
+    publishedAt: v.optional(v.string()),
+    resolvedUrl: v.optional(v.string()),
+    now: v.number(),
+  },
+  handler: async (ctx, args) => {
+    const candidate = await ctx.db.get("releaseCandidates", args.id);
+    if (candidate?.classificationStatus !== "pending") return { approved: false };
+
+    // Another candidate for this page blocks the approval only if it was itself
+    // approved, or if it proves that the page is old. One that still waits,
+    // failed or was rejected would otherwise lose the release for both.
+    const urls = [candidate.canonicalArticleUrl, ...(args.resolvedUrl ? [args.resolvedUrl] : [])];
+    const samePage = (
+      await Promise.all(urls.map((url) => findCandidatesByAnyUrl(ctx, url)))
+    ).flat();
+    const original = samePage.find((other) =>
+      other._id !== args.id &&
+      (other.gateResult.shouldSend ||
+        other.baseline ||
+        isStaleRelease(other.publishedAt, args.now, other._creationTime)),
+    );
+    const approved = args.approved && !original;
+
+    await ctx.db.patch("releaseCandidates", args.id, {
+      classificationStatus: "done",
+      classificationNextAttemptAt: undefined,
+      publishedAt: args.publishedAt ?? candidate.publishedAt,
+      resolvedUrl: original ? undefined : args.resolvedUrl,
+      modelNames: args.modelNames.length > 0 ? args.modelNames : candidate.modelNames,
+      gateResult: {
+        shouldSend: approved,
+        reasons: [
+          original ? `duplicate_of: ${original.canonicalArticleUrl}` : `classifier: ${args.reason}`,
+        ],
+      },
+      status: approved ? "pending" : "rejected",
+      processedAt: args.now,
+      ...(approved
+        ? { deliveryStatus: "pending" as const, deliveryKey: args.deliveryKey, approvedAt: args.now }
+        : {}),
+    });
+    return { approved };
+  },
+});
+
+export const failClassification = internalMutation({
+  args: { id: v.id("releaseCandidates"), error: v.string(), now: v.number() },
+  handler: async (ctx, args) => {
+    const candidate = await ctx.db.get("releaseCandidates", args.id);
+    if (candidate?.classificationStatus !== "pending") return;
+
+    const attempts = candidate.classificationAttemptCount ?? 1;
+    const exhausted = attempts >= MAX_CLASSIFICATION_ATTEMPTS;
+    const retryDelayMs = Math.min(6 * 60 * 60_000, 5 * 60_000 * 2 ** Math.max(0, attempts - 1));
+    await ctx.db.patch("releaseCandidates", args.id, {
+      classificationStatus: exhausted ? "failed" : "pending",
+      classificationNextAttemptAt: exhausted ? undefined : args.now + retryDelayMs,
+      gateResult: {
+        shouldSend: false,
+        reasons: [`classification_error: ${args.error}`],
+      },
+      ...(exhausted ? { status: "failed" as const, error: args.error, processedAt: args.now } : {}),
+    });
+  },
+});
+
+async function findCandidatesByAnyUrl(ctx: MutationCtx, url: string) {
+  const [byListing, byResolved] = await Promise.all([
+    ctx.db
+      .query("releaseCandidates")
+      .withIndex("by_canonical_url", (q) => q.eq("canonicalArticleUrl", url))
+      .take(10),
+    ctx.db
+      .query("releaseCandidates")
+      .withIndex("by_resolved_url", (q) => q.eq("resolvedUrl", url))
+      .take(10),
+  ]);
+  return [...byListing, ...byResolved];
+}
+
 export const queueCandidateDelivery = internalMutation({
   args: {
     id: v.id("releaseCandidates"),
@@ -282,20 +469,25 @@ export const claimCandidateDelivery = internalMutation({
       !candidate ||
       candidate.baseline ||
       !candidate.gateResult.shouldSend ||
-      (candidate.deliveryStatus !== "pending" && candidate.deliveryStatus !== "failed") ||
+      !candidate.deliveryStatus ||
+      !["pending", "failed", "sending"].includes(candidate.deliveryStatus) ||
       (candidate.deliveryNextAttemptAt ?? 0) > args.now
     ) {
       return { claimed: false as const, reason: "not_due" as const };
     }
 
-    const receipts = await ctx.db
-      .query("notifications")
-      .withIndex("by_release_key", (q) => q.eq("releaseKey", args.deliveryKey))
-      .take(20);
-    if (receipts.some((receipt) => receipt.status === "sent")) {
+    const deliveryKey = canonicalDeliveryKey(args.deliveryKey);
+    const receipts = await findReceipts(ctx, deliveryKey);
+    if (
+      receipts.some((receipt) =>
+        receipt.status === "sent" ||
+        // Another article sent the alert and still owes its reply.
+        (receipt.alertSent && receipt.releaseCandidateId !== args.id),
+      )
+    ) {
       await ctx.db.patch(args.id, {
         deliveryStatus: "duplicate",
-        deliveryKey: args.deliveryKey,
+        deliveryKey,
         deliveryAttemptedAt: args.now,
         deliveryError: "Already sent from another official source.",
       });
@@ -309,21 +501,69 @@ export const claimCandidateDelivery = internalMutation({
       return { claimed: false as const, reason: "busy" as const };
     }
 
+    const own = receipts.filter((receipt) => receipt.releaseCandidateId === args.id);
+    for (const receipt of own) {
+      if (receipt.status !== "sending") continue;
+      await ctx.db.patch(receipt._id, { status: "failed", error: "The run stopped before it finished." });
+    }
+
+    const earlier = own.find((receipt) => receipt.alertSent || receipt.telegramMessageId !== undefined);
+    const sentAlert = earlier && { messageId: earlier.telegramMessageId };
+
     const receiptId = await ctx.db.insert("notifications", {
       releaseCandidateId: args.id,
-      releaseKey: args.deliveryKey,
+      releaseKey: deliveryKey,
+      ...(sentAlert ? { alertSent: true, telegramMessageId: sentAlert.messageId } : {}),
       channel: "telegram",
       status: "sending",
       createdAt: args.now,
     });
     await ctx.db.patch(args.id, {
       deliveryStatus: "sending",
-      deliveryKey: args.deliveryKey,
+      deliveryKey,
       deliveryAttemptedAt: args.now,
+      deliveryNextAttemptAt: args.now + DELIVERY_LEASE_MS,
       deliveryAttemptCount: (candidate.deliveryAttemptCount ?? 0) + 1,
       deliveryError: "",
     });
-    return { claimed: true as const, receiptId };
+    return {
+      claimed: true as const,
+      receiptId,
+      // Set if the alert arrived earlier and only the reply is still missing.
+      sentAlert,
+    };
+  },
+});
+
+async function findReceipts(ctx: MutationCtx, deliveryKey: string) {
+  const firstModel = deliveryKey.split("|")[0];
+  const [present, former] = await Promise.all([
+    ctx.db
+      .query("notifications")
+      .withIndex("by_release_key", (q) => q.eq("releaseKey", deliveryKey))
+      .order("desc")
+      .take(20),
+    // Older keys can name a model twice, for example "openai:gpt-5|gpt-5".
+    ctx.db
+      .query("notifications")
+      .withIndex("by_release_key", (q) =>
+        q.gte("releaseKey", `${firstModel}|`).lt("releaseKey", `${firstModel}}`),
+      )
+      .order("desc")
+      .take(50),
+  ]);
+  return [
+    ...present,
+    ...former.filter(({ releaseKey }) =>
+      releaseKey !== deliveryKey && canonicalDeliveryKey(releaseKey ?? "") === deliveryKey,
+    ),
+  ];
+}
+
+export const saveSentAlert = internalMutation({
+  args: { receiptId: v.id("notifications"), messageId: v.optional(v.number()) },
+  handler: async (ctx, args) => {
+    await ctx.db.patch(args.receiptId, { alertSent: true, telegramMessageId: args.messageId });
   },
 });
 

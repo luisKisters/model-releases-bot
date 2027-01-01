@@ -2,12 +2,17 @@ import { renderSourceFailureAlert } from "./messages";
 import type { SourceFailureAlert } from "./messages";
 import { decodeEntities, filterModelNamesForLab, normalizeWhitespace } from "./text";
 
+const TELEGRAM_TIMEOUT_MS = 20_000;
+
 export type TelegramResult = {
   ok: boolean;
   status: number;
   error?: string;
   messageId?: number;
 };
+
+/** An alert that Telegram accepted. The ID is missing if the answer was cut off. */
+export type SentAlert = { messageId?: number };
 
 export type TelegramMessageOptions = {
   parseMode?: "HTML" | "MarkdownV2";
@@ -71,11 +76,18 @@ export async function sendTelegramMessage(
   }
 
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-    const response = await fetchImpl(`https://api.telegram.org/bot${token}/sendMessage`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
-    });
+    let response: Response;
+    try {
+      response = await fetchImpl(`https://api.telegram.org/bot${token}/sendMessage`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(TELEGRAM_TIMEOUT_MS),
+      });
+    } catch {
+      // The error text can contain the address, and with it the token.
+      return { ok: false, status: 0, error: "Telegram could not be reached" };
+    }
 
     const payload = (await response.json().catch(() => null)) as {
       ok?: boolean;
@@ -84,6 +96,8 @@ export async function sendTelegramMessage(
       result?: { message_id?: number };
     } | null;
 
+    // Telegram answers 200 only for a message it accepted. So this is a success
+    // too if the body with the message ID was cut off.
     const ok = response.ok && payload?.ok !== false;
     if (ok) {
       return { ok: true, status: response.status, messageId: payload?.result?.message_id };
@@ -139,12 +153,17 @@ function stripHtmlToPlainText(html: string): string {
 // v2.2 writer contract. Message 2 is sent as a threaded reply to Message 1. A
 // release must never be dropped because Telegram rejected the writer's HTML —
 // a 400 on either message triggers a tag-stripped plain-text resend.
+// A short alert has no reply, so its message2 is null.
 export async function sendReleasePair(
   message1: string,
-  message2: string,
+  message2: string | null,
   fetchImpl: typeof fetch = fetch,
+  progress: { sentAlert?: SentAlert; onAlertSent?: (alert: SentAlert) => Promise<unknown> } = {},
 ): Promise<ReleasePairResult> {
-  let result1 = await sendTelegramMessage(message1, fetchImpl, { parseMode: "HTML" });
+  // On a retry the alert can already be in the chat. Then only the reply is sent.
+  let result1: TelegramResult = progress.sentAlert
+    ? { ok: true, status: 200, messageId: progress.sentAlert.messageId }
+    : await sendTelegramMessage(message1, fetchImpl, { parseMode: "HTML" });
   let message1PlainTextFallback = false;
   if (!result1.ok && result1.status === 400) {
     result1 = await sendTelegramMessage(stripHtmlToPlainText(message1), fetchImpl);
@@ -154,6 +173,18 @@ export async function sendReleasePair(
   if (!result1.ok) {
     return {
       ok: false,
+      message1: result1,
+      message2: null,
+      message1PlainTextFallback,
+      message2PlainTextFallback: false,
+    };
+  }
+
+  if (!progress.sentAlert) await progress.onAlertSent?.({ messageId: result1.messageId });
+
+  if (message2 === null) {
+    return {
+      ok: true,
       message1: result1,
       message2: null,
       message1PlainTextFallback,

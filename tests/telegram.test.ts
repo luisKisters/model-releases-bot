@@ -84,6 +84,34 @@ describe("sendTelegramMessage HTML + reply options", () => {
 });
 
 describe("sendReleasePair", () => {
+  it("reports an accepted alert before the reply, also if its answer was cut off", async () =>
+    withTelegramEnv(async () => {
+      const cutOff = new Response(new ReadableStream({ start: (stream) => stream.error(new Error("timeout")) }));
+      const fakeFetch = vi.fn().mockResolvedValueOnce(cutOff).mockRejectedValueOnce(new Error("offline"));
+      const onAlertSent = vi.fn(async () => {
+        expect(fakeFetch).toHaveBeenCalledTimes(1);
+      });
+      const result = await sendReleasePair("<b>Message 1</b>", "<b>Message 2</b>", fakeFetch, { onAlertSent });
+
+      expect(onAlertSent).toHaveBeenCalledWith({ messageId: undefined });
+      expect(result).toMatchObject({ ok: false, message1: { ok: true }, message2: { ok: false } });
+    }));
+
+  it("sends only the reply if the alert is already in the chat", async () =>
+    withTelegramEnv(async () => {
+      const fakeFetch = vi.fn().mockResolvedValue(jsonResponse(200, { ok: true, result: { message_id: 101 } }));
+      const result = await sendReleasePair("<b>Message 1</b>", "<b>Message 2</b>", fakeFetch, {
+        sentAlert: { messageId: 100 },
+      });
+
+      expect(result.ok).toBe(true);
+      expect(fakeFetch).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(fakeFetch.mock.calls[0][1].body as string)).toMatchObject({
+        text: "<b>Message 2</b>",
+        reply_to_message_id: 100,
+      });
+    }));
+
   it("sends message1 then message2 as a threaded reply to message1's id", async () =>
     withTelegramEnv(async () => {
       const fakeFetch = vi

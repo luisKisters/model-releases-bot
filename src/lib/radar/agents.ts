@@ -15,6 +15,7 @@ import type { LlmRouter } from "./llm";
 import { completeWithBudget, CostTracker } from "./llm";
 import { extractModelNames, filterModelNamesForLab } from "./text";
 import { identifyProviderForUrl } from "./articleGate";
+import { toIsoDate } from "./dates";
 import { runReleaseClassifier, type ReleaseClassifierOutput } from "./classifier";
 
 // ─── Evidence packet ─────────────────────────────────────────────────────────
@@ -83,6 +84,7 @@ export type ResearcherInput = {
   article: ExtractedArticle;
   systemCardResult: SystemCardResult;
   benchmarkEvidence: BenchmarkEvidence;
+  approvedModelNames?: string[];
 };
 
 export type ResearcherOutput = {
@@ -221,7 +223,8 @@ export function getLabEmoji(lab: string): string {
 }
 
 function extractReleaseDateFromArticle(article: ExtractedArticle): string | null {
-  return article.publishedAt ?? article.updatedAt ?? null;
+  // No fallback to updatedAt: an edit date is not a release date.
+  return toIsoDate(article.publishedAt)?.slice(0, 10) ?? article.publishedAt;
 }
 
 function buildReferences(
@@ -233,7 +236,7 @@ function buildReferences(
 
   // Article itself
   refs.push({
-    url: article.canonicalUrl ?? article.finalUrl,
+    url: article.finalUrl,
     kind: "article",
     chunkIds: ["article_overview_0"],
   });
@@ -268,12 +271,15 @@ export async function runResearcher(input: ResearcherInput): Promise<ResearcherO
   const lab = extractLabFromUrl(article.finalUrl);
   const releaseDate = extractReleaseDateFromArticle(article);
 
-  // Collect model names from benchmark evidence (most reliable), fall back to
-  // pattern extraction from the article text when the benchmark stage found none.
+  // The names from the release classifier win. Without them, use the benchmark
+  // evidence, then pattern extraction from the article text. These two can also
+  // hold models that the article only compares against.
   const rawModelNames = benchmarkEvidence.modelNames.length > 0
     ? benchmarkEvidence.modelNames
     : extractModelNames(`${article.title ?? ""} ${article.body ?? ""}`);
-  const modelNames = filterModelNamesForLab(lab, rawModelNames);
+  const modelNames = input.approvedModelNames?.length
+    ? input.approvedModelNames
+    : filterModelNamesForLab(lab, rawModelNames);
 
   const articleChunks = buildArticleChunks(article);
 
@@ -1319,7 +1325,7 @@ function buildRejectedEvidencePacket(
     evidenceSynthesis: "",
     claims: [],
     systemCardStatus: "not_found",
-    references: [{ url: article.canonicalUrl ?? article.finalUrl, kind: "article", chunkIds: [] }],
+    references: [{ url: article.finalUrl, kind: "article", chunkIds: [] }],
     costTracker: tracker,
     placements: null,
     placementsUnavailableReason: null,
@@ -1385,6 +1391,7 @@ export async function runAgentOrchestration(
     article,
     systemCardResult,
     benchmarkEvidence,
+    approvedModelNames: classifierOutput.model_names,
   });
   options.onStage?.("research_complete");
 

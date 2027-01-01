@@ -90,16 +90,52 @@ describe("runReleaseClassifier", () => {
     expect(output.reason).toMatch(/lacked explicit evidence/i);
   });
 
-  it("retries once on malformed output, then treats as not-a-release if still unparseable", async () => {
-    const { router, calls } = makeRouter(["not json at all", "still not json"]);
+  it("keeps an approval when the article only says \"releasing\"", async () => {
+    const { router, calls } = makeRouter([
+      JSON.stringify({ is_new_model_release: true, model_names: ["Voxtral 4"], reason: "New model." }),
+    ]);
     const output = await runReleaseClassifier(
-      { title: "Ambiguous article", articleText: "Some text." },
+      { lab: "Mistral", title: "Voxtral 4", articleText: "We are releasing Voxtral 4 today." },
       router,
       new CostTracker(10),
     );
+
+    expect(output.is_new_model_release).toBe(true);
+    expect(calls[0]?.messages[1]?.content).toContain("Publishing lab: Mistral");
+  });
+
+  it("retries once on malformed output, then throws so that the queue can retry the article", async () => {
+    const { router, calls } = makeRouter(["not json at all", "still not json"]);
+    await expect(runReleaseClassifier(
+      { title: "Ambiguous article", articleText: "Some text." },
+      router,
+      new CostTracker(10),
+    )).rejects.toThrow(/could not be parsed/i);
     expect(calls.filter((c) => c.role === "release_classifier")).toHaveLength(2);
-    expect(output.is_new_model_release).toBe(false);
-    expect(output.reason).toMatch(/could not be parsed/i);
+  });
+
+  it("accepts Chinese release evidence, because kimi.com has pages without English", async () => {
+    const { router } = makeRouter([
+      JSON.stringify({ is_new_model_release: true, model_names: ["Kimi K2.7 Code"], reason: "New model." }),
+    ]);
+    const output = await runReleaseClassifier(
+      { title: "Kimi K2.7 Code", articleText: "Kimi K2.7 Code 正式发布" },
+      router,
+      new CostTracker(10),
+    );
+    expect(output.is_new_model_release).toBe(true);
+  });
+
+  it("accepts 'ships' as release evidence", async () => {
+    const { router } = makeRouter([
+      JSON.stringify({ is_new_model_release: true, model_names: ["Muse Spark 1.1"], reason: "New model." }),
+    ]);
+    const output = await runReleaseClassifier(
+      { title: "Muse Spark 1.1 ships today", articleText: "Our new multimodal model." },
+      router,
+      new CostTracker(10),
+    );
+    expect(output.is_new_model_release).toBe(true);
   });
 
   it("recovers on retry when the first response is malformed but the second is valid JSON", async () => {
